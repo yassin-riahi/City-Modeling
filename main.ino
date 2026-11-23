@@ -1,220 +1,285 @@
 /*
- * ACAR – Suiveur de ligne à 5 capteurs + détection d'intersection
- * Uno R4 WiFi + Base Shield (5 V) + Grove I2C Motor Driver V1.3
+ * ACAR – Suiveur de ligne 5 capteurs, intersections à direction aléatoire, arrêt sur obstacle
+ * Uno R4 WiFi + Grove Base Shield (5 V) + Grove I2C Motor Driver V1.3 + Sharp GP2Y0A21
  */
-
-#include "Grove_I2C_Motor_Driver.h"   // fournit l'objet `Motor`, MOTOR1, MOTOR2
-#include <Wire.h>
-
-#define ADRESSE_I2C_DRIVER 0x0f      // adresse I2C par défaut du driver moteur
-
-// ---- Ports des 5 capteurs (gauche -> droite, vu depuis la voiture) ----
-const int PINS_CAPTEURS[5] = {2, 5, 6, 7, 8};
-
-// ---- Réglages du suivi de ligne ----
-const int VALEUR_NOIR = 1;                 // valeur lue quand le capteur est sur le ruban
-const int VITESSE_RECHERCHE = 25;          // vitesse en ligne droite (recherche de ligne)
-const unsigned long DELAI_PERTE_LIGNE = 1200;      // ms sans ligne avant arrêt complet
-const unsigned long INTERVALLE_RENVOI_ORDRE = 200; // ms min avant de renvoyer le même ordre
-
-
-// écart :                                    0    1    2    3    4
-const int VITESSE_ROUE_COTE_LIGNE[5] = { 30, 15, -10, -30, -40 };
-const int VITESSE_ROUE_OPPOSEE[5]    = { 30, 40,  45,  50,  55 };
-
-// ---- Intersection ----
-const int   SENS_INTERSECTION    = 1;    // 1 = tourner à droite, -1 = à gauche
-const int   VITESSE_PIVOT        = 40;   // vitesse des roues pendant la rotation
-const float TEMPS_AVANCE_CENTRAGE = 0.12; // s : avance pour placer la barrette sur l'intersection
-const int   TIMEOUT_PIVOT        = 2500; // ms : sécurité si la ligne n'est jamais retrouvée
-
-// ---- État global ----
-int ordreMoteurPrecedent = -999;         // dernier ordre moteur envoyé (évite les répétitions)
-unsigned long horodatageOrdre = 0;       // moment du dernier envoi d'ordre
-int positionLigne = 0;                   // position de la ligne sur la barrette (-4 à +4)
-unsigned long derniereDetectionLigne = 0; // moment où la ligne a été vue pour la dernière fois
-
-// ---- État de l'intersection ----
-bool pivotEnCours = false;               // vrai pendant la rotation sur place
-unsigned long horodatageFinPivot = 0;    // instant limite de fin de rotation
-
-// ================= Moteurs =================
-// Envoie une vitesse à chaque roue, bornée entre -100 et +100.
-//   gauche / droite = vitesse demandée pour chaque roue.
+ 
+#include "Grove_I2C_Motor_Driver.h"
+#include <SharpIR.h>
+ 
+// ===================== Matériel =====================
+#define ADRESSE_I2C_DRIVER 0x0f
+const int PINS_CAPTEURS[5] = {2, 5, 6, 7, 8};   // G2, G1, C, D1, D2 (vu depuis la voiture)
+const int PIN_ALEATOIRE    = A1;                // entrée analogique libre (graine du hasard)
+SharpIR sharp(SharpIR::GP2Y0A21YK0F, A0);
+ 
+// Bits de l'état capteurs (1 = noir). Préfixe BIT_ : D1/D2 sont déjà des noms de broches sur l'Uno R4.
+const byte BIT_G2 = 0b10000, BIT_G1 = 0b01000, BIT_C = 0b00100, BIT_D1 = 0b00010, BIT_D2 = 0b00001;
+const int  VALEUR_NOIR = 1;
+ 
+// ===================== Vitesses (-100..100) =====================
+const int VITESSE_MAX          = 40;
+const int VITESSE_RECHERCHE    = VITESSE_MAX * 8 / 10;
+const int VITESSE_INTERSECTION = 10;
+const int ECART_VITESSE_ROUES[5] = {0, 25, 55, 80, 95};   // réduction roue côté ligne selon |écart|
+ 
+// ===================== Suivi de ligne =====================
+const unsigned long DELAI_PERTE_LIGNE       = 1000;  // ms sans ligne avant arrêt
+const unsigned long INTERVALLE_RENVOI_ORDRE = 200;   // ms : renvoi périodique (le driver peut perdre un ordre)
+ 
+// ===================== Intersection =====================
+const bool AUTORISER_TOUT_DROIT = true;               // false = toujours tourner aux T / croix
+const unsigned long FENETRE_INTERSECTION      = 90;   // ms : écart max entre G2 (ou D2) et C
+const unsigned long DELAI_IGNORE_INTERSECTION = 400;  // ms : pas de détection juste après un virage
+// Avance de centrage (calculée en distance)
+const unsigned long DISTANCE_CENTRAGE_MM         = 130;  // barrette -> centre de rotation
+const unsigned long DISTANCE_LECTURE_BRANCHES_MM = 40;   // on cherche encore l'autre branche sur cette distance
+const unsigned long VITESSE_LENTE_MM_S           = 100;  // vitesse réelle à VITESSE_INTERSECTION
+const unsigned long DUREE_AVANCE_CENTRAGE  = DISTANCE_CENTRAGE_MM * 1000 / VITESSE_LENTE_MM_S;
+const unsigned long DUREE_LECTURE_BRANCHES = DISTANCE_LECTURE_BRANCHES_MM * 1000 / VITESSE_LENTE_MM_S;
+const unsigned long DUREE_ARRET = 200;                // ms d'immobilisation avant le pivot
+// Pivot
+const int VITESSE_PIVOT           = 60;
+const int VITESSE_PIVOT_DEMARRAGE = 70;               // coup de démarrage (frottements 4WD)
+const unsigned long DUREE_DEMARRAGE_PIVOT = 80;
+const unsigned long DUREE_PIVOT_MIN       = 200;      // évite d'accepter la ligne tout droit (croix)
+const unsigned long TIMEOUT_PIVOT         = 2500;
+ 
+// ===================== Obstacle =====================
+const int SEUIL_ARRET  = 20;                          // cm
+const int SEUIL_REPART = 25;                          // cm (hystérésis)
+const unsigned long PERIODE_SHARP = 50;               // ms
+ 
+// ===================== État =====================
+const int ORDRE_ARRET = 100, ORDRE_RECHERCHE = 50, ORDRE_AUCUN = -999;
+int ordreMoteurPrecedent = ORDRE_AUCUN;
+unsigned long horodatageOrdre = 0;
+int positionLigne = 0;                                // -4 (gauche) .. +4 (droite)
+unsigned long derniereDetectionLigne = 0;
+ 
+unsigned long horodatageG2 = 0, horodatageC = 0, horodatageD2 = 0;  // dernier passage sur le noir
+unsigned long horodatageFinVirage = 0;
+bool brancheGaucheVue = false, brancheDroiteVue = false;
+ 
+bool arrete = false;
+unsigned long horodatageSharp = 0;
+ 
+// ===================== Moteurs =====================
 void appliquerVitessesMoteurs(int gauche, int droite) {
-  Motor.speed(MOTOR1, constrain(droite, -100, 100)); 
-  Motor.speed(MOTOR2, constrain(gauche, -100, 100)); 
+  Motor.speed(MOTOR1, constrain(droite, -100, 100));   // MOTOR1 = droite
+  Motor.speed(MOTOR2, constrain(gauche, -100, 100));   // MOTOR2 = gauche
 }
-
+ 
 void arreterMoteurs() {
   Motor.stop(MOTOR1);
   Motor.stop(MOTOR2);
 }
-
-// ================= Capteurs =================
-// Lit les 5 capteurs et code le résultat en binaire :
-//   bit 4 = G2 (extrême gauche), bit 3 = G1, bit 2 = C (centre),
-//   bit 1 = D1, bit 0 = D2 (extrême droite).
-//   Un bit à 1 = le capteur voit le noir.
+ 
+// sens -1 = gauche, +1 = droite
+void pivoter(int sens, int vitesse) {
+  appliquerVitessesMoteurs(sens * vitesse, -sens * vitesse);
+}
+ 
+// ===================== Capteurs =====================
 byte lireCapteursBruts() {
   byte etat = 0;
   for (int i = 0; i < 5; i++)
     etat = (etat << 1) | (digitalRead(PINS_CAPTEURS[i]) == VALEUR_NOIR);
   return etat;
 }
-
-// Deux lectures à 5 ms d'intervalle : on ne garde le résultat que si les deux
-// sont identiques. Sinon on renvoie 0xFF (= "lecture douteuse") pour ne pas
-// réagir au bruit / aux reflets.
+ 
+// Deux lectures identiques à 2 ms d'écart, sinon 0xFF (lecture douteuse)
 byte lireCapteursConfirmes() {
   byte a = lireCapteursBruts();
-  delay(5);
+  delay(2);
   byte b = lireCapteursBruts();
   return (a == b) ? a : 0xFF;
 }
-
-// ---- Intersection : détection du carrefour ----
-// Malin à comprendre : on détecte une intersection quand les capteurs
-// G1 G2 C = HIGH .
-
-bool detecteIntersection(byte etatCapteurs) {
-  bool extremiteGauche = (etatCapteurs & 0b10000) != 0; // G2 voit le noir
-  bool centre         = (etatCapteurs & 0b00100) != 0; // C  voit le noir
-  bool extremiteDroite = (etatCapteurs & 0b00001) != 0; // D2 voit le noir
-  return extremiteGauche && centre && extremiteDroite;
-}
-
-// ---- Intersection : sortie de virage ----
-// Renvoie true si le capteur C est le seul à voir la ligne. Condition de
-// sortie : on est de nouveau aligné sur une ligne droite (le centre actif,
-// tous les autres inactifs), donc on peut reprendre le suivi normal.
-// `0b11011` = tous les bits sauf le centre ; si « centre && aucun autre »,
-// alors c'est bon.
-bool estRecentre(byte etatCapteurs) {
-  bool centreActif = (etatCapteurs & 0b00100) != 0;
-  bool autreActif  = (etatCapteurs & 0b11011) != 0; // au moins un autre capteur
-  return centreActif && !autreActif;
-}
-
-// Calcule la position de la ligne : moyenne pondérée des capteurs actifs,
-// de -4 (extrême gauche) à +4 (extrême droite). Plusieurs capteurs peuvent
-// voir le ruban à la fois (ligne épaisse) ; on moyenne leurs poids.
-// Renvoie 0 si aucun capteur ne voit la ligne.
-int calculerPositionLigne(byte etatCapteurs) {
-  const int POIDS[5] = {-4, -2, 0, 2, 4};  // poids symétrique de chaque capteur
-  int somme = 0;
-  int nombre = 0;
-  for (int i = 0; i < 5; i++) {
-    // `1 << (4 - i)` : bit du capteur i (i=0 → bit 4 = G2, … i=4 → bit 0 = D2)
-    if (etatCapteurs & (1 << (4 - i))) {
-      somme += POIDS[i];
-      nombre++;
-    }
-  }
+ 
+// Moyenne pondérée des capteurs actifs : -4..+4
+int calculerPositionLigne(byte etat) {
+  const int POIDS[5] = {-4, -2, 0, 2, 4};
+  int somme = 0, nombre = 0;
+  for (int i = 0; i < 5; i++)
+    if (etat & (1 << (4 - i))) { somme += POIDS[i]; nombre++; }
   return nombre ? somme / nombre : 0;
 }
-
-// ================= Suivi de ligne =================
+ 
+int lireDistance() {
+  return max(sharp.getDistance(), sharp.getDistance());   // 2 mesures proches requises pour s'arrêter
+}
+ 
+// ===================== Détection d'intersection =====================
+bool vuRecemment(unsigned long h, unsigned long maintenant) {
+  return h && maintenant - h < FENETRE_INTERSECTION;
+}
+ 
+// Branche = capteur extrême (G2/D2) + C sur le noir à moins de FENETRE_INTERSECTION d'écart.
+// Impossible par simple dérive : G2 et C sont à 65 mm, le ruban fait 19 mm.
+bool detecteIntersection(byte etat) {
+  unsigned long maintenant = millis();
+  if (horodatageFinVirage && maintenant - horodatageFinVirage < DELAI_IGNORE_INTERSECTION)
+    return false;
+ 
+  if (etat & BIT_G2) horodatageG2 = maintenant;
+  if (etat & BIT_C)  horodatageC  = maintenant;
+  if (etat & BIT_D2) horodatageD2 = maintenant;
+ 
+  brancheGaucheVue = vuRecemment(horodatageG2, maintenant) && vuRecemment(horodatageC, maintenant);
+  brancheDroiteVue = vuRecemment(horodatageD2, maintenant) && vuRecemment(horodatageC, maintenant);
+  return brancheGaucheVue || brancheDroiteVue;
+}
+ 
+// ===================== Manœuvre d'intersection =====================
+// Renvoie l'ordre courant toutes les INTERVALLE_RENVOI_ORDRE ms
+void renvoyerSiBesoin(int gauche, int droite, unsigned long &dernierEnvoi) {
+  if (millis() - dernierEnvoi >= INTERVALLE_RENVOI_ORDRE) {
+    appliquerVitessesMoteurs(gauche, droite);
+    dernierEnvoi = millis();
+  }
+}
+ 
+// Étape 2 : avance lente jusqu'au centre du carrefour en relevant les sorties disponibles.
+// Retourne vrai si la ligne continue tout droit.
+bool avancerAuCentre(bool &gauche, bool &droite) {
+  appliquerVitessesMoteurs(VITESSE_INTERSECTION, VITESSE_INTERSECTION);
+  unsigned long debut = millis(), dernierEnvoi = debut;
+  byte dernierEtat = 0;
+ 
+  while (millis() - debut < DUREE_AVANCE_CENTRAGE) {
+    byte e = lireCapteursConfirmes();
+    if (e != 0xFF) {
+      if (millis() - debut < DUREE_LECTURE_BRANCHES) {   // branche de l'autre côté (T, croix)
+        if (e & BIT_G2) gauche = true;
+        if (e & BIT_D2) droite = true;
+      }
+      dernierEtat = e;
+    }
+    renvoyerSiBesoin(VITESSE_INTERSECTION, VITESSE_INTERSECTION, dernierEnvoi);
+    delay(3);
+  }
+  return (dernierEtat & (BIT_G1 | BIT_C | BIT_D1)) != 0;   // barrette au-delà du carrefour : ligne encore vue ?
+}
+ 
+// Tirage équiprobable parmi les sorties présentes : -1 gauche, +1 droite, 0 tout droit
+int choisirDirection(bool gauche, bool droite, bool toutDroit) {
+  int choix[3], n = 0;
+  if (gauche) choix[n++] = -1;
+  if (droite) choix[n++] = 1;
+  if (toutDroit && AUTORISER_TOUT_DROIT) choix[n++] = 0;
+  return n ? choix[random(n)] : 0;
+}
+ 
+// Étape 4 : pivot jusqu'à ce que C quitte la ligne puis retrouve une branche
+void pivoterVersBranche(int sens) {
+  unsigned long debut = millis();
+  pivoter(sens, VITESSE_PIVOT_DEMARRAGE);
+  delay(DUREE_DEMARRAGE_PIVOT);
+  pivoter(sens, VITESSE_PIVOT);
+  unsigned long dernierEnvoi = millis();
+  bool ligneQuittee = false;
+ 
+  while (millis() - debut < TIMEOUT_PIVOT) {
+    byte e = lireCapteursConfirmes();
+    if (e != 0xFF) {
+      bool centreSurNoir = (e & BIT_C) != 0;
+      if (!centreSurNoir) ligneQuittee = true;
+      if (ligneQuittee && centreSurNoir && millis() - debut >= DUREE_PIVOT_MIN) break;
+    }
+    renvoyerSiBesoin(sens * VITESSE_PIVOT, -sens * VITESSE_PIVOT, dernierEnvoi);
+    delay(3);
+  }
+  arreterMoteurs();
+  delay(100);
+}
+ 
+// Étape 5 : remise à zéro avant la reprise du suivi
+void reinitialiserApresVirage() {
+  positionLigne = 0;
+  derniereDetectionLigne = millis();
+  ordreMoteurPrecedent = ORDRE_AUCUN;
+  horodatageOrdre = 0;
+  horodatageG2 = horodatageC = horodatageD2 = 0;
+  brancheGaucheVue = brancheDroiteVue = false;
+  horodatageFinVirage = millis();
+}
+ 
+// Détection -> avance au centre -> arrêt -> tirage -> pivot -> reprise
+void tournerAIntersection() {
+  bool gauche = brancheGaucheVue, droite = brancheDroiteVue;
+  bool toutDroit = avancerAuCentre(gauche, droite);
+ 
+  arreterMoteurs();                      // étape 3
+  delay(DUREE_ARRET);
+ 
+  int sens = choisirDirection(gauche, droite, toutDroit);
+  if (sens != 0) pivoterVersBranche(sens);
+ 
+  reinitialiserApresVirage();
+}
+ 
+// ===================== Suivi de ligne =====================
 void suivreLigne() {
   byte etat = lireCapteursConfirmes();
-
-  // Détection d'intersection PRIORITAIRE : on tourne avant de corriger.
-  if (detecteIntersection(etat)) {
-    tournerAIntersection();
-    return;
-  }
-
-  // Lecture douteuse (bruit) : on ne change rien à l'action en cours.
-  if (etat == 0xFF) return;
-
-  int ordre; // valeur qui décidera de l'action des moteurs
-
-  if (etat != 0) {
-    // La ligne est visible : mise à jour de la position et de l'horodatage.
+  if (etat == 0xFF) return;                               // lecture douteuse : on garde l'action
+ 
+  if (detecteIntersection(etat)) { tournerAIntersection(); return; }
+ 
+  int ordre;
+  if (etat != 0) {                                        // ligne vue
     positionLigne = calculerPositionLigne(etat);
     derniereDetectionLigne = millis();
     ordre = positionLigne;
   } else if (millis() - derniereDetectionLigne > DELAI_PERTE_LIGNE) {
-    // Ligne absente depuis trop longtemps → arrêt.
-    ordre = 100;
-  } else if (positionLigne == 0) {
-    // Ligne perdue mais pas encore au-delà du délai, et position inconnue
-    // → on avance doucement tout droit pour tenter de la retrouver.
-    ordre = 50;
+    ordre = ORDRE_ARRET;                                  // ligne perdue
   } else {
-    // Ligne perdue ponctuellement : on conserve la dernière correction.
-    ordre = positionLigne;
+    ordre = (positionLigne == 0) ? ORDRE_RECHERCHE : positionLigne;  // trou : garde la dernière correction
   }
-
-  // Anti-répétition : ne renvoie pas le même ordre avant l'intervalle min.
-  if (ordre == ordreMoteurPrecedent &&
-      millis() - horodatageOrdre < INTERVALLE_RENVOI_ORDRE) return;
+ 
+  // N'envoie que si l'ordre change, ou périodiquement
+  if (ordre == ordreMoteurPrecedent && millis() - horodatageOrdre < INTERVALLE_RENVOI_ORDRE) return;
   ordreMoteurPrecedent = ordre;
   horodatageOrdre = millis();
-
-  // Application de l'ordre décidé.
-  if (ordre == 100) {
+ 
+  if (ordre == ORDRE_ARRET) {
     arreterMoteurs();
-  } else if (ordre == 50) {
+  } else if (ordre == ORDRE_RECHERCHE) {
     appliquerVitessesMoteurs(VITESSE_RECHERCHE, VITESSE_RECHERCHE);
   } else {
-    int ecart = abs(positionLigne);
-    if (positionLigne < 0) {
-      // Ligne à gauche : la roue gauche (côté ligne) ralentit / recule.
-      appliquerVitessesMoteurs(VITESSE_ROUE_COTE_LIGNE[ecart],
-                               VITESSE_ROUE_OPPOSEE[ecart]);
-    } else {
-      // Ligne à droite : la roue droite (côté ligne) ralentit / recule.
-      appliquerVitessesMoteurs(VITESSE_ROUE_OPPOSEE[ecart],
-                               VITESSE_ROUE_COTE_LIGNE[ecart]);
-    }
+    // Roue opposée à VITESSE_MAX, roue côté ligne ralentie selon l'écart
+    int lente = VITESSE_MAX - ECART_VITESSE_ROUES[abs(positionLigne)];
+    if (positionLigne < 0) appliquerVitessesMoteurs(lente, VITESSE_MAX);
+    else                   appliquerVitessesMoteurs(VITESSE_MAX, lente);
   }
 }
-
-// ---- Intersection : avancer puis pivoter ----
-// 4 étapes : (1) avancer pour centrer, (2) pivoter sur place, (3) attendre
-// d'être recentré, (4) reprendre le suivi normal.
-void tournerAIntersection() {
-  // 1) Avance pour amener la barrette pile sur le carrefour.
-  appliquerVitessesMoteurs(VITESSE_PIVOT, VITESSE_PIVOT);
-  delay((unsigned long)(TEMPS_AVANCE_CENTRAGE * 1000));
-  arreterMoteurs();
-  delay(150); // petite pause de stabilisation
-
-  // 2) Pivot sur place : roues en opposition pour tourner sans avancer.
-  pivotEnCours = true;
-  horodatageFinPivot = millis() + TIMEOUT_PIVOT;
-  int sens = SENS_INTERSECTION; // 1 = droite, -1 = gauche
-  appliquerVitessesMoteurs(-sens * VITESSE_PIVOT, sens * VITESSE_PIVOT);
-
-  // 3) Polling : on laisse le moteur tourner pendant qu'on surveille les
-  //    capteurs. On sort dès que la barrette est recentrée, ou par sécurité
-  //    si le délai est dépassé.
-  while (pivotEnCours) {
-    if (millis() > horodatageFinPivot) break; // timeout de sécurité
-    if (estRecentre(lireCapteursConfirmes())) break;
-    delay(5);
+ 
+// ===================== Obstacle =====================
+// Sharp lu toutes les 50 ms, arrêt < 20 cm, reprise > 25 cm
+void gererObstacle() {
+  if (millis() - horodatageSharp < PERIODE_SHARP) return;
+  horodatageSharp = millis();
+ 
+  int d = lireDistance();
+  if (!arrete && d < SEUIL_ARRET) {
+    arrete = true;
+    arreterMoteurs();
+  } else if (arrete && d > SEUIL_REPART) {
+    arrete = false;
+    ordreMoteurPrecedent = ORDRE_AUCUN;    // renvoi immédiat d'un ordre
+    derniereDetectionLigne = millis();     // pas de faux « ligne perdue » à la reprise
   }
-
-  // 4) Reprise du suivi sur la nouvelle ligne.
-  arreterMoteurs();
-  pivotEnCours = false;
-  positionLigne = 0;
-  derniereDetectionLigne = millis(); // évite le faux « ligne perdue »
-  ordreMoteurPrecedent = -999;       // force un ré-envoi d'ordre
-  horodatageOrdre = 0;
-
-  suivreLigne();
 }
-
-// ================= Programme =================
+ 
+// ===================== Programme =====================
 void setup() {
   for (int i = 0; i < 5; i++) pinMode(PINS_CAPTEURS[i], INPUT);
+  randomSeed(analogRead(PIN_ALEATOIRE) ^ micros());
   Motor.begin(ADRESSE_I2C_DRIVER);
   delay(500);
   derniereDetectionLigne = millis();
 }
-
+ 
 void loop() {
-  suivreLigne();
+  gererObstacle();
+  if (!arrete) suivreLigne();
 }
+ 
