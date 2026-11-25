@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ACAR — Contrôle Robot</title>
+    <script src="/static/socket.io.min.js"></script>
+    <style>
+      body {
+        font-family: sans-serif;
+        margin: 0;
+        background: #111;
+        color: #eee;
+      }
+      header {
+        padding: 12px 20px;
+        background: #1a1a2e;
+        border-bottom: 2px solid #0f9;
+      }
+      .dot {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #f44;
+        margin-right: 6px;
+        vertical-align: middle;
+      }
+      .dot.ok {
+        background: #0f9;
+      }
+      #wrap {
+        display: flex;
+        height: calc(100vh - 50px);
+      }
+      #map {
+        flex: 1;
+        background: #000;
+        position: relative;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+      }
+      #side {
+        width: 320px;
+        background: #1a1a2e;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow-y: auto;
+      }
+      button {
+        padding: 12px;
+        font-size: 16px;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        font-weight: bold;
+      }
+      #btnStop {
+        background: #e33;
+        color: #fff;
+      }
+      #btnResume {
+        background: #3a3;
+        color: #fff;
+      }
+      #btnGo {
+        background: #36c;
+        color: #fff;
+      }
+      #btnBfs {
+        background: #a3c;
+        color: #fff;
+      }
+      input,
+      select {
+        padding: 10px;
+        font-size: 15px;
+        border: none;
+        border-radius: 6px;
+        background: #222;
+        color: #eee;
+        width: 100%;
+        box-sizing: border-box;
+      }
+      #log {
+        flex: 1;
+        background: #000;
+        border-radius: 6px;
+        padding: 10px;
+        font-family: monospace;
+        font-size: 12px;
+        overflow-y: auto;
+        min-height: 200px;
+      }
+      .log-line {
+        margin: 2px 0;
+      }
+      .dir-in {
+        color: #6cf;
+      }
+      .dir-out {
+        color: #fa4;
+      }
+      .dir-err {
+        color: #f66;
+      }
+      #path {
+        background: #222;
+        padding: 10px;
+        border-radius: 6px;
+        font-family: monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="dot" id="statusDot"></span><b>ACAR</b>
+      <span id="statusText" style="margin-left: 8px"
+        >Connexion au robot...</span
+      >
+    </header>
+
+    <div id="wrap">
+      <div id="map"><canvas id="cv"></canvas></div>
+
+      <div id="side">
+        <label
+          >Destination :
+          <select id="dest"></select>
+        </label>
+        <button id="btnGo">GO → nœud</button>
+        <button id="btnBfs">BFS → nœud</button>
+        <button id="btnStop">🔴 STOP</button>
+        <button id="btnResume">🟢 RESUME</button>
+        <div id="path">Itinéraire : —</div>
+        <div id="log"></div>
+      </div>
+    </div>
+
+    <script>
+      const socket = io();
+      let GRAPH = null;
+      let pathNodes = []; // chemin BFS courant
+      let robotPos = 0; // position courante
+
+      // ---- Chargement du circuit ----
+      fetch("/graph")
+        .then((r) => r.json())
+        .then((g) => {
+          GRAPH = g;
+          const sel = document.getElementById("dest");
+          g.nodes.forEach((n) => {
+            const o = document.createElement("option");
+            o.value = n.id;
+            o.textContent = "Nœud " + n.id;
+            sel.appendChild(o);
+          });
+          draw();
+        });
+
+      // ---- Canvas / dessin de la carte ----
+      const cv = document.getElementById("cv");
+      const ctx = cv.getContext("2d");
+      function resize() {
+        cv.width = cv.parentElement.clientWidth;
+        cv.height = cv.parentElement.clientHeight;
+      }
+      window.addEventListener("resize", () => {
+        resize();
+        draw();
+      });
+      resize();
+
+      function draw() {
+        if (!GRAPH) return;
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        ctx.lineWidth = 4;
+        // arêtes (en gris) et chemin BFS (en vert)
+        GRAPH.edges.forEach((e) => {
+          const a = nodeOf(e[0]),
+            b = nodeOf(e[1]);
+          const onPath = edgeOnPath(e[0], e[1]);
+          ctx.strokeStyle = onPath ? "#0f9" : "#444";
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        });
+        // nœuds
+        GRAPH.nodes.forEach((n) => {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, 16, 0, 2 * Math.PI);
+          ctx.fillStyle = n.id === robotPos ? "#f80" : "#36c";
+          ctx.fill();
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 13px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(n.id, n.x, n.y);
+        });
+      }
+      function nodeOf(id) {
+        return GRAPH.nodes.find((n) => n.id === id);
+      }
+      function edgeOnPath(a, b) {
+        for (let i = 0; i < pathNodes.length - 1; i++) {
+          if (
+            (pathNodes[i] === a && pathNodes[i + 1] === b) ||
+            (pathNodes[i] === b && pathNodes[i + 1] === a)
+          )
+            return true;
+        }
+        return false;
+      }
+
+      // ---- Log ----
+      function addLog(dir, msg) {
+        const d = document.getElementById("log");
+        const cls =
+          dir === "IN" ? "dir-in" : dir === "OUT" ? "dir-out" : "dir-err";
+        const l = document.createElement("div");
+        l.className = "log-line " + cls;
+        l.textContent = `[${dir}] ${msg}`;
+        d.appendChild(l);
+        d.scrollTop = d.scrollHeight;
+      }
+
+      // ---- Boutons ----
+      document.getElementById("btnStop").onclick = () =>
+        socket.emit("cmd", { cmd: "STOP" });
+      document.getElementById("btnResume").onclick = () =>
+        socket.emit("cmd", { cmd: "RESUME" });
+      document.getElementById("btnGo").onclick = () =>
+        socket.emit("cmd", {
+          cmd: "GO " + document.getElementById("dest").value,
+        });
+      document.getElementById("btnBfs").onclick = () =>
+        socket.emit("cmd", {
+          cmd: "BFS " + document.getElementById("dest").value,
+        });
+
+      // ---- Réception ----
+      socket.on("status", (d) => {
+        const dot = document.getElementById("statusDot");
+        dot.className = "dot" + (d.connected ? " ok" : "");
+        document.getElementById("statusText").textContent = d.connected
+          ? "Robot connecté"
+          : "Robot non connecté";
+      });
+      socket.on("log", (d) => addLog("OUT", d.msg));
+      socket.on("robot_msg", (d) => {
+        addLog("IN", d.msg);
+        const m = d.msg.trim();
+        // ITIN 1 4 8  -> surligne le chemin
+        if (m.startsWith("ITIN")) {
+          pathNodes = m.split(/\s+/).slice(1).map(Number);
+          document.getElementById("path").textContent =
+            "Itinéraire : " + pathNodes.join(" → ");
+          draw();
+        }
+        // ARR 8  -> destination atteinte
+        if (m.startsWith("ARR")) {
+          robotPos = Number(m.split(/\s+/)[1]);
+          draw();
+        }
+        // POS 5  -> position courante
+        if (m.startsWith("POS")) {
+          robotPos = Number(m.split(/\s+/)[1]);
+          draw();
+        }
+      });
+    </script>
+  </body>
+</html>
