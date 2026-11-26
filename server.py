@@ -1,0 +1,109 @@
+# ============================================================
+#  ACAR — Serveur web de contrôle (pont PC <-> Robot)
+#  Flask + SocketIO + connexion TCP vers le robot
+#  Dépendances :  pip install flask flask-socketio
+# ============================================================
+import socket
+import threading
+import time
+from flask import Flask, render_template, jsonify
+from flask_socketio import SocketIO, emit
+
+# ------------------------- CONFIG ROBOT -------------------------
+ROBOT_IP   = "192.168.4.1"   # IP du robot (point d'accès)
+ROBOT_PORT = 80              # << A AJUSTER : port TCP du robot
+# ------------------------- CIRCUIT (13 noeuds) ------------------
+#  >>>>> A CORRIGER avec ton vrai schéma (x, y en pixels de la carte)
+#  x: 0 -> 1000 (gauche -> droite), y: 0 -> 700 (haut -> bas)
+NOEUDS = {
+    0: (100, 600), 1: (250, 600), 2: (400, 600), 3: (550, 600),
+    4: (700, 600), 5: (850, 450), 6: (850, 300), 7: (700, 300),
+    8: (550, 300), 9: (400, 300), 10: (250, 300), 11: (100, 300),
+    12: (100, 150),
+}
+ARETES = [(0,1),(1,2),(2,3),(3,4),(4,5),(5,6),(6,7),(7,8),
+          (8,9),(9,10),(10,11),(11,12),(12,0)]   # << A CORRIGER
+# ----------------------------------------------------------------
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = 'acar'
+socketio = SocketIO(app, cors_allowed_origins="*")
+
+sock = None          # socket TCP vers le robot
+sock_lock = threading.Lock()
+
+# ---------------- Connexion TCP au robot ----------------
+def connect_robot():
+    global sock
+    while True:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(5)
+            s.connect((ROBOT_IP, ROBOT_PORT))
+            with sock_lock:
+                sock = s
+            print("[TCP] Connecté au robot")
+            socketio.emit('status', {'connected': True}, namespace='/')
+            # Boucle de lecture des réponses du robot
+            buf = b""
+            while True:
+                try:
+                    data = s.recv(1024)
+                    if not data:
+                        break
+                    buf += data
+                    while b'\n' in buf:
+                        line, buf = buf.split(b'\n', 1)
+                        msg = line.decode('utf-8', 'ignore').strip()
+                        if msg:
+                            print(f"[ROBOT] {msg}")
+                            socketio.emit('robot_msg', {'msg': msg},
+                                           namespace='/')
+                except socket.timeout:
+                    continue
+                except Exception:
+                    break
+        except Exception as e:
+            print(f"[TCP] connexion échouée ({e}), nouvel essai...")
+            with sock_lock:
+                sock = None
+            socketio.emit('status', {'connected': False}, namespace='/')
+        time.sleep(3)
+
+def send_to_robot(cmd):
+    """Envoie une commande au robot (avec \n si besoin)."""
+    with sock_lock:
+        if sock is None:
+            return False
+        try:
+            sock.sendall((cmd + "\n").encode())
+            return True
+        except Exception:
+            return False
+
+# ---------------- Routes web ----------------
+@app.route('/')
+def index():
+    return render_template('index.html')
+
+@app.route('/graph')
+def graph():
+    """Envoie le circuit (noeuds + arêtes) au navigateur."""
+    nodes = [{'id': k, 'x': v[0], 'y': v[1]} for k, v in NOEUDS.items()]
+    return jsonify({'nodes': nodes, 'edges': ARETES})
+
+# ---------------- Événements SocketIO ----------------
+@socketio.on('cmd', namespace='/')
+def on_cmd(data):
+    cmd = data.get('cmd', '')
+    if send_to_robot(cmd):
+        emit('log', {'dir': 'PC -> ROBOT', 'msg': cmd}, broadcast=True)
+    else:
+        emit('log', {'dir': 'ERREUR', 'msg': 'Robot non connecté'},
+             broadcast=True)
+
+if __name__ == '__main__':
+    t = threading.Thread(target=connect_robot, daemon=True)
+    t.start()
+    # host=0.0.0.0 pour y accéder depuis le téléphone aussi
+    socketio.run(app, host='0.0.0.0', port=5000, debug=False)
