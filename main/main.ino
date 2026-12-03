@@ -38,6 +38,15 @@ const byte BIT_G2 = 0b10000, BIT_G1 = 0b01000, BIT_C = 0b00100, BIT_D1 = 0b00010
 const int  VALEUR_NOIR = 1;
 
 
+// ===================== LED PHARE =====================
+#define LED_DROITE 9
+#define LED_GAUCHE 3
+#define LED_ARRIERE 10
+
+unsigned long dernierClignoG = 0, dernierClignoD = 0, dernierClignoA = 0, dernierClignoT = 0;
+bool warningEtat     = false;   // état commun des 3 LED pendant le warning
+bool arriveeSignalee = false;   // true = arrivée atteinte → toutes les LED clignotent
+const unsigned long PERIODE_CLIGNO = 150;   // demi-période ON/OFF du clignotement
 
 // ===================== Klaxon =====================
 #define BUZZER_PIN  4        // borne transistor NPN (via résistance 1 kΩ)
@@ -430,6 +439,9 @@ bool avancerAuCentre(bool &gauche, bool &droite) {
 // Retourne faux si aucune ligne n'est retrouvée avant le timeout.
 bool pivoterJusquALigne(int sens, unsigned long dureeMin, unsigned long timeout) {
   unsigned long debut = millis();
+  int ledPivot = (sens == GAUCHE) ? LED_GAUCHE : LED_DROITE;
+  digitalWrite(ledPivot, LOW);               // état initial propre
+
   pivoter(sens, VITESSE_PIVOT_DEMARRAGE);
   delay(DUREE_DEMARRAGE_PIVOT);
   pivoter(sens, VITESSE_PIVOT);
@@ -443,10 +455,15 @@ bool pivoterJusquALigne(int sens, unsigned long dureeMin, unsigned long timeout)
       if (!centreSurNoir) ligneQuittee = true;
       if (ligneQuittee && centreSurNoir && millis() - debut >= dureeMin) { ligneTrouvee = true; break; }
     }
+
+    if (sens == GAUCHE) clignotantGauche();   // ← LED gauche clignote en pivot gauche
+    else                clignotantDroite();   // ← LED droite clignote en pivot droit
+
     renvoyerSiBesoin(sens * VITESSE_PIVOT, -sens * VITESSE_PIVOT, dernierEnvoi);
     delay(3);
   }
   arreterMoteurs();
+  digitalWrite(ledPivot, LOW);               // LED éteinte en fin de pivot
   delay(100);
   return ligneTrouvee;
 }
@@ -520,6 +537,8 @@ void demarrerNavigation(int destination) {
     envoyer("ERR CHEMIN " + String(destination));
     return;
   }
+  arriveeSignalee = false;                   // ← arrête le warning au nouveau GO
+  eteindreToutesLesLed();
   envoyer("ACK GO " + String(destination));
   envoyerItineraire();
   navigationEnCours = true;
@@ -562,6 +581,8 @@ void traiterIntersection() {
 
   if (action == ARRIVEE) {
     navigationEnCours = false;
+        eteindreToutesLesLed();
+        arriveeSignalee = true;                  // ← déclenche le warning
     envoyer("ARR " + String(noeud));
     reinitialiserApresVirage();
     return;
@@ -745,17 +766,23 @@ void reculerAvecBip(unsigned long duree) {
   unsigned long dernierBip = 0;
   bool bipOn = false;
 
+  digitalWrite(LED_ARRIERE, LOW);            // départ éteint
+
   while (millis() - debut < duree) {
     renvoyerSiBesoin(-VITESSE_INTERSECTION, -VITESSE_INTERSECTION, dernierEnvoi);
 
-    if (millis() - dernierBip >= 300) {      // bip 100 ms / silence 100 ms
+    if (millis() - dernierBip >= 300) {      // bip sonore
       dernierBip = millis();
       bipOn = !bipOn;
       digitalWrite(BUZZER_PIN, bipOn ? HIGH : LOW);
     }
+
+    marcheArriereLed();                      // ← LED arrière clignote
+
     delay(5);
   }
   digitalWrite(BUZZER_PIN, LOW);             // silence en fin de recul
+  digitalWrite(LED_ARRIERE, LOW);            // LED arrière éteinte
 }
 
 
@@ -764,9 +791,19 @@ void reculerAvecBip(unsigned long duree) {
 void setup() {
   Serial.begin(9600);
   pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_DROITE, OUTPUT);
+  pinMode(LED_GAUCHE, OUTPUT);
+  pinMode(LED_ARRIERE, OUTPUT);
+
+  digitalWrite(LED_DROITE, HIGH);
+  digitalWrite(LED_GAUCHE, HIGH);
+  digitalWrite(LED_ARRIERE, HIGH);
+
+
   digitalWrite(BUZZER_PIN, LOW);   // klaxon éteint au démarrage
 
-randomSeed(analogRead(A1) + millis()); 
+
+  randomSeed(analogRead(A1) + millis()); 
 
 
   for (int i = 0; i < 5; i++) pinMode(PINS_CAPTEURS[i], INPUT);
@@ -784,12 +821,55 @@ randomSeed(analogRead(A1) + millis());
   derniereDetectionLigne = millis();       // le robot attend un GO (navigationEnCours = false)
 }
 
+// ===================== Clignotants LED =====================
+void clignotantGauche() {
+  if (millis() - dernierClignoG >= PERIODE_CLIGNO) {
+    dernierClignoG = millis();
+    digitalWrite(LED_GAUCHE, !digitalRead(LED_GAUCHE));
+  }
+}
+
+void clignotantDroite() {
+  if (millis() - dernierClignoD >= PERIODE_CLIGNO) {
+    dernierClignoD = millis();
+    digitalWrite(LED_DROITE, !digitalRead(LED_DROITE));
+  }
+}
+
+void marcheArriereLed() {
+  if (millis() - dernierClignoA >= PERIODE_CLIGNO) {
+    dernierClignoA = millis();
+    digitalWrite(LED_ARRIERE, !digitalRead(LED_ARRIERE));
+  }
+}
+
+// Toutes les LED ensemble, même état (warning à l'arrivée)
+void warning() {
+  if (millis() - dernierClignoT >= PERIODE_CLIGNO) {
+    dernierClignoT = millis();
+    warningEtat = !warningEtat;
+    digitalWrite(LED_GAUCHE,  warningEtat);
+    digitalWrite(LED_DROITE,  warningEtat);
+    digitalWrite(LED_ARRIERE, warningEtat);
+  }
+}
+
+// Éteint toutes les LED (début de manœuvre, nouvelle commande)
+void eteindreToutesLesLed() {
+  digitalWrite(LED_GAUCHE,  LOW);
+  digitalWrite(LED_DROITE,  LOW);
+  digitalWrite(LED_ARRIERE, LOW);
+  warningEtat = false;
+}
+
 void loop() {
+
   gererWifi();
   gererObstacle();
   bipObstacleAleatoire();
   
-  
+    if (arriveeSignalee) warning();            // ← toutes les LED clignotent à l'arrivée
+
 
   if (navigationEnCours && !obstacle && !enPause) {
     suivreLigne();
