@@ -2,26 +2,14 @@
  * ACAR – Suiveur de ligne 5 capteurs + navigation sur graphe + communication Wi-Fi
  * Uno R4 WiFi + Grove Base Shield (5 V) + Grove I2C Motor Driver V1.3 + Sharp GP2Y0A21
  *
- * Navigation
- *   - Circuit = graphe non orienté de 12 noeuds, double sens partout.
+ * Navigation (phase 3)
+ *   - Circuit = graphe non orienté de 12 noeuds numérotés de 1 à 12, double sens partout.
  *   - Position du robot = arête orientée origine -> cible :
  *       surArete = true  : le robot roule sur l'arête, vers la cible ;
  *       surArete = false : le robot est arrêté au centre de la cible (après ARR).
  *   - Point 0 du sujet = sur l'arête 12 -> 1 (il n'est pas un noeud du graphe).
  *   - Itinéraire = le moins de noeuds, puis le moins de virages (demi-tour = 2 virages).
  *   - Demi-tour autorisé, toujours exécuté sur une arête (recul d'abord si le robot est sur un noeud).
- *
- * Protocole Wi-Fi (lignes texte terminées par \n)
- *   PC -> robot : GO <n>     aller au noeud n (GO seul = ARRIVEE_PAR_DEFAUT)
- *                 INIT <a> <b>  le robot est sur l'arête a -> b (robot à l'arrêt)
- *                 STOP / RESUME
- *   robot -> PC : ITIN <départ> <n1> ... <dest>   noeuds de l'itinéraire
- *                 DIRS <d0> <d1> ... A            action au départ puis à chaque noeud :
- *                                                 G gauche, D droite, T tout droit,
- *                                                 U demi-tour, - rien, A arrivée
- *                 POS <a> <b>                     sur l'arête a -> b
- *                 ARR <n>                         arrêté au centre du noeud n
- *                 ACK ... / ERR ...
  */
 
 #include "Grove_I2C_Motor_Driver.h"
@@ -30,12 +18,12 @@
 
 // ===================== Matériel =====================
 #define ADRESSE_I2C_DRIVER 0x0F
-const int PINS_CAPTEURS[5] = {2, 5, 6, 7, 8};   // G2, G1, C, D1, D2 (vu depuis la voiture)
+const int PINS_CAPTEURS[5] = { 2, 5, 6, 7, 8 };  // G2, G1, C, D1, D2 (vu depuis la voiture)
 SharpIR sharp(SharpIR::GP2Y0A21YK0F, A0);
 
 // Bits de l'état capteurs (1 = noir). Préfixe BIT_ : D1/D2 sont déjà des noms de broches sur l'Uno R4.
 const byte BIT_G2 = 0b10000, BIT_G1 = 0b01000, BIT_C = 0b00100, BIT_D1 = 0b00010, BIT_D2 = 0b00001;
-const int  VALEUR_NOIR = 1;
+const int VALEUR_NOIR = 1;
 
 
 // ===================== LED PHARE =====================
@@ -62,124 +50,122 @@ const int NBS_POUR_ARRET = 4;             // 4 × 50 ms = 200 ms de confirmation
 
 
 // ===================== Vitesses (-100..100) =====================
-const int VITESSE_MAX          = 40;
-const int VITESSE_RECHERCHE    = VITESSE_MAX * 8 / 10;
-const int VITESSE_INTERSECTION = 10;                      // avance au centre et recul
-const int ECART_VITESSE_ROUES[5] = {0, 25, 55, 80, 95};   // réduction roue côté ligne selon |écart|
+const int VITESSE_MAX = 40;
+const int VITESSE_RECHERCHE = VITESSE_MAX * 8 / 10;
+const int VITESSE_INTERSECTION = 10;                       // avance au centre et recul
+const int ECART_VITESSE_ROUES[5] = { 0, 25, 55, 80, 95 };  // réduction roue côté ligne selon |écart|
 
 // ===================== Suivi de ligne =====================
-const unsigned long DELAI_PERTE_LIGNE       = 1000;  // ms sans ligne avant arrêt
-const unsigned long INTERVALLE_RENVOI_ORDRE = 200;   // ms : renvoi périodique (le driver peut perdre un ordre)
+const unsigned long DELAI_PERTE_LIGNE = 1000;       // ms sans ligne avant arrêt
+const unsigned long INTERVALLE_RENVOI_ORDRE = 200;  // ms : renvoi périodique (le driver peut perdre un ordre)
 
 // ===================== Intersection =====================
-const unsigned long FENETRE_INTERSECTION      = 90;   // ms : écart max entre G2 (ou D2) et C
-const unsigned long DELAI_IGNORE_INTERSECTION = 400;  // ms : pas de détection juste après un virage
-const unsigned long DISTANCE_CENTRAGE_MM         = 130;  // barrette -> centre de rotation
-const unsigned long DISTANCE_LECTURE_BRANCHES_MM = 40;   // on relève les branches sur cette distance
-const unsigned long VITESSE_LENTE_MM_S           = 100;  // vitesse réelle à VITESSE_INTERSECTION
-const unsigned long DUREE_AVANCE_CENTRAGE  = DISTANCE_CENTRAGE_MM * 1000 / VITESSE_LENTE_MM_S;
+const unsigned long FENETRE_INTERSECTION = 90;          // ms : écart max entre G2 (ou D2) et C
+const unsigned long DELAI_IGNORE_INTERSECTION = 400;    // ms : pas de détection juste après un virage
+const unsigned long DISTANCE_CENTRAGE_MM = 130;         // barrette -> centre de rotation
+const unsigned long DISTANCE_LECTURE_BRANCHES_MM = 40;  // on relève les branches sur cette distance
+const unsigned long VITESSE_LENTE_MM_S = 100;           // vitesse réelle à VITESSE_INTERSECTION
+const unsigned long DUREE_AVANCE_CENTRAGE = DISTANCE_CENTRAGE_MM * 1000 / VITESSE_LENTE_MM_S;
 const unsigned long DUREE_LECTURE_BRANCHES = DISTANCE_LECTURE_BRANCHES_MM * 1000 / VITESSE_LENTE_MM_S;
-const unsigned long DUREE_ARRET = 100;                // ms d'immobilisation avant une manœuvre
-const bool VERIFIER_SORTIES = true;                   // ERR si la sortie prévue n'est pas vue au noeud
-const unsigned long TIMEOUT_TRAVERSEE = 500;          // ms max à ignorer les branches en passant tout droit
+const unsigned long DUREE_ARRET = 200;        // ms d'immobilisation avant une manœuvre
+const unsigned long TIMEOUT_TRAVERSEE = 500;  // ms max à ignorer les branches en passant tout droit
 
 // ===================== Pivot et demi-tour =====================
-const int VITESSE_PIVOT           = 60;
-const int VITESSE_PIVOT_DEMARRAGE = 70;               // coup de démarrage (frottements 4WD)
+const int VITESSE_PIVOT = 60;
+const int VITESSE_PIVOT_DEMARRAGE = 70;  // coup de démarrage (frottements 4WD)
 const unsigned long DUREE_DEMARRAGE_PIVOT = 80;
-const unsigned long DUREE_PIVOT_MIN       = 200;      // pivot 90° : évite de reprendre la ligne tout droit
-const unsigned long TIMEOUT_PIVOT         = 2500;
-const unsigned long DUREE_DEMI_TOUR_MIN   = 1200;      // demi-tour : ignore la ligne au début du pivot
-const unsigned long TIMEOUT_DEMI_TOUR     = 5000;
-const unsigned long DISTANCE_RECUL_MM     = 250;      // recul depuis un noeud pour revenir sur l'arête
+const unsigned long DUREE_PIVOT_MIN = 200;  // pivot 90° : évite de reprendre la ligne tout droit
+const unsigned long TIMEOUT_PIVOT = 2500;
+const unsigned long DUREE_DEMI_TOUR_MIN = 600;  // demi-tour : ignore la ligne au début du pivot
+const unsigned long TIMEOUT_DEMI_TOUR = 5000;
+const unsigned long DISTANCE_RECUL_MM = 250;  // recul depuis un noeud pour revenir sur l'arête
 const unsigned long DUREE_RECUL = DISTANCE_RECUL_MM * 1000 / VITESSE_LENTE_MM_S;
 
 // ===================== Obstacle =====================
-const int SEUIL_ARRET  = 20;                          // cm
-const int SEUIL_REPART = 25;                          // cm (hystérésis)
-const unsigned long PERIODE_SHARP = 50;               // ms
+const int SEUIL_ARRET = 20;              // cm
+const int SEUIL_REPART = 25;             // cm (hystérésis)
+const unsigned long PERIODE_SHARP = 50;  // ms
 
 // ===================== Graphe du circuit =====================
-#define NB_NOEUDS   13                  // noeuds 1..12, case 0 inutilisée (numéros du PDF)
+#define NB_NOEUDS 13  // noeuds 1..12, case 0 inutilisée
 #define MAX_VOISINS 4
-#define NB_ETATS    (NB_NOEUDS * MAX_VOISINS)   // état = arête orientée (u -> v)
-#define AUCUN       -1
+#define NB_ETATS (NB_NOEUDS * MAX_VOISINS)  // état = arête orientée (u -> v)
+#define AUCUN -1
 
-// Coordonnées (PDF : noeud 4 à l'origine, unité = côté de carré). À remplacer par celles du vrai circuit.
-const int COORD_X[NB_NOEUDS] = {0, 2, 0, 0, 0, 2, 2, 5, 5, 7, 7, 7, 5};
-const int COORD_Y[NB_NOEUDS] = {0, 4, 4, 2, 0, 0, 2, 0, 2, 0, 2, 4, 4};
+// Coordonnées des noeuds (noeud 4 à l'origine, unité = côté de carré). À remplacer par celles du vrai circuit.
+const int COORD_X[NB_NOEUDS] = { 0, 2, 0, 0, 0, 2, 2, 5, 5, 7, 7, 7, 5 };
+const int COORD_Y[NB_NOEUDS] = { 0, 4, 4, 2, 0, 0, 2, 0, 2, 0, 2, 4, 4 };
 
 // Voisins de chaque noeud (arêtes du graphe, double sens). AUCUN = pas de voisin.
 const int VOISINS[NB_NOEUDS][MAX_VOISINS] = {
-  {AUCUN, AUCUN, AUCUN, AUCUN},   // 0 : pas un noeud (le point 0 est sur l'arête 12 - 1)
-  { 2,  6, 12, AUCUN},            // 1
-  { 1,  3, AUCUN, AUCUN},         // 2
-  { 2,  4,  6, AUCUN},            // 3
-  { 3,  5, AUCUN, AUCUN},         // 4
-  { 4,  6,  7, AUCUN},            // 5
-  { 1,  3,  5,  8},               // 6
-  { 5,  8,  9, AUCUN},            // 7
-  { 6,  7, 10, 12},               // 8
-  { 7, 10, AUCUN, AUCUN},         // 9
-  { 8,  9, 11, AUCUN},            // 10
-  {10, 12, AUCUN, AUCUN},         // 11
-  { 1,  8, 11, AUCUN},            // 12
+  { AUCUN, AUCUN, AUCUN, AUCUN },  // 0 : pas un noeud (le point 0 est sur l'arête 12 - 1)
+  { 2, 6, 12, AUCUN },             // 1
+  { 1, 3, AUCUN, AUCUN },          // 2
+  { 2, 4, 6, AUCUN },              // 3
+  { 3, 5, AUCUN, AUCUN },          // 4
+  { 4, 6, 7, AUCUN },              // 5
+  { 1, 3, 5, 8 },                  // 6
+  { 5, 8, 9, AUCUN },              // 7
+  { 6, 7, 10, 12 },                // 8
+  { 7, 10, AUCUN, AUCUN },         // 9
+  { 8, 9, 11, AUCUN },             // 10
+  { 10, 12, AUCUN, AUCUN },        // 11
+  { 1, 8, 11, AUCUN },             // 12
 };
 
 // Départ et arrivée réglables dans le code
-const int DEPART_ORIGINE     = 12;   // point 0 : sur l'arête 12 -> 1, en direction du noeud 1
-const int DEPART_CIBLE       = 1;
-const int ARRIVEE_PAR_DEFAUT = 5;    // destination de « GO » sans numéro
+const int DEPART_ORIGINE = 12;  // point 0 : sur l'arête 12 -> 1, en direction du noeud 1
+const int DEPART_CIBLE = 1;
+const int ARRIVEE_PAR_DEFAUT = 5;  // destination de « GO » sans numéro
 
 // Directions / actions (GAUCHE et DROITE servent aussi de sens de pivot)
 const int GAUCHE = -1, TOUT_DROIT = 0, DROITE = 1, DEMI_TOUR = 2, AUCUNE_ACTION = 3, ARRIVEE = 4;
-const long COUT_NOEUD = 100;         // 1 noeud pèse plus que tous les virages possibles
+const long COUT_NOEUD = 100;  // 1 noeud pèse plus que tous les virages possibles
 
 // ===================== Wi-Fi =====================
-const char* SSID_AP = "ACAR-Robot";
-const char* PASS_AP = "acarpass123";  // >= 8 caractères
+const char *SSID_AP = "ACAR-Robot";
+const char *PASS_AP = "acarpass123";  // >= 8 caractères
 WiFiServer serveur(80);
 WiFiClient pc;
 String tamponReception = "";
 
 // ===================== État =====================
 // Position
-int  noeudOrigine = DEPART_ORIGINE;
-int  noeudCible   = DEPART_CIBLE;
-bool surArete     = true;
+int noeudOrigine = DEPART_ORIGINE;
+int noeudCible = DEPART_CIBLE;
+bool surArete = true;
 
 // Itinéraire (calculé au GO)
-int chemin[NB_ETATS];        // noeuds à atteindre, dans l'ordre (le dernier = destination)
-int actions[NB_ETATS];       // action à chaque noeud du chemin (ARRIVEE pour le dernier)
+int chemin[NB_ETATS];   // noeuds à atteindre, dans l'ordre (le dernier = destination)
+int actions[NB_ETATS];  // action à chaque noeud du chemin (ARRIVEE pour le dernier)
 int longueurChemin = 0;
-int indexChemin    = 0;      // prochain noeud à atteindre dans chemin[]
-int departChemin   = AUCUN;  // noeud quitté au départ (affichage et position)
-int actionDepart   = AUCUNE_ACTION;
-bool navigationEnCours = false;   // le robot attend un GO
+int indexChemin = 0;       // prochain noeud à atteindre dans chemin[]
+int departChemin = AUCUN;  // noeud quitté au départ (affichage et position)
+int actionDepart = AUCUNE_ACTION;
+bool navigationEnCours = false;  // le robot attend un GO
 
 // Suivi de ligne
 const int ORDRE_ARRET = 100, ORDRE_RECHERCHE = 50, ORDRE_AUCUN = -999;
 int ordreMoteurPrecedent = ORDRE_AUCUN;
 unsigned long horodatageOrdre = 0;
-int positionLigne = 0;                                // -4 (gauche) .. +4 (droite)
+int positionLigne = 0;  // -4 (gauche) .. +4 (droite)
 unsigned long derniereDetectionLigne = 0;
 
 // Intersection
 unsigned long horodatageG2 = 0, horodatageC = 0, horodatageD2 = 0;  // dernier passage sur le noir
 unsigned long horodatageFinVirage = 0;
-bool brancheGaucheVue = false, brancheDroiteVue = false;
-bool enTraversee = false;                             // noeud « tout droit » en cours de traversée
+bool enTraversee = false;  // noeud « tout droit » en cours de traversée
 unsigned long debutTraversee = 0;
 
 // Arrêts
-bool obstacle = false;                                // arrêt dû au Sharp
-bool enPause  = false;                                // arrêt demandé par STOP
+bool obstacle = false;  // arrêt dû au Sharp
+bool enPause = false;   // arrêt demandé par STOP
 unsigned long horodatageSharp = 0;
 
 // ===================== Moteurs =====================
 void appliquerVitessesMoteurs(int gauche, int droite) {
-  Motor.speed(MOTOR1, constrain(droite, -100, 100));   // MOTOR1 = droite
-  Motor.speed(MOTOR2, constrain(gauche, -100, 100));   // MOTOR2 = gauche
+  Motor.speed(MOTOR1, constrain(droite, -100, 100));  // MOTOR1 = droite
+  Motor.speed(MOTOR2, constrain(gauche, -100, 100));  // MOTOR2 = gauche
 }
 
 void arreterMoteurs() {
@@ -228,14 +214,18 @@ byte lireCapteursConfirmes() {
 
 // Moyenne pondérée des capteurs actifs : -4..+4
 int calculerPositionLigne(byte etat) {
-  const int POIDS[5] = {-4, -2, 0, 2, 4};
+  const int POIDS[5] = { -4, -2, 0, 2, 4 };
   int somme = 0, nombre = 0;
   for (int i = 0; i < 5; i++)
-    if (etat & (1 << (4 - i))) { somme += POIDS[i]; nombre++; }
+    if (etat & (1 << (4 - i))) {
+      somme += POIDS[i];
+      nombre++;
+    }
   return nombre ? somme / nombre : 0;
 }
 
 int lireDistance() {
+<<<<<<< HEAD:main/main.ino
   const int N = 5;
   int e[N];
   for (int i = 0; i < N; i++) e[i] = sharp.getDistance();
@@ -247,6 +237,9 @@ int lireDistance() {
     e[j + 1] = v;
   }
   return e[N / 2];   // la médiane rejette les pics isolés (haut OU bas)
+=======
+  return max(sharp.getDistance(), sharp.getDistance());  // 2 mesures proches requises pour s'arrêter
+>>>>>>> 0e598c7efd66edc2e2c539008dbee6e72d751311:main.ino
 }
 
 // ===================== Graphe : outils =====================
@@ -262,8 +255,12 @@ int indiceEtat(int u, int v) {
   return AUCUN;
 }
 
-int origineEtat(int s) { return s / MAX_VOISINS; }
-int cibleEtat(int s)   { return VOISINS[s / MAX_VOISINS][s % MAX_VOISINS]; }
+int origineEtat(int s) {
+  return s / MAX_VOISINS;
+}
+int cibleEtat(int s) {
+  return VOISINS[s / MAX_VOISINS][s % MAX_VOISINS];
+}
 
 // Direction à prendre en « courant » pour aller vers « suivant », en arrivant de « precedent ».
 // Produit vectoriel : gauche / droite. S'il est nul, produit scalaire : tout droit / demi-tour.
@@ -281,7 +278,7 @@ int directionAuNoeud(int precedent, int courant, int suivant) {
 
 int coutVirage(int direction) {
   if (direction == TOUT_DROIT) return 0;
-  if (direction == DEMI_TOUR)  return 2;
+  if (direction == DEMI_TOUR) return 2;
   return 1;
 }
 
@@ -290,9 +287,13 @@ int coutVirage(int direction) {
 // le moins de noeuds d'abord, puis le moins de virages. Part de la position actuelle.
 bool calculerItineraire(int destination) {
   long coutEtat[NB_ETATS];
-  int  parent[NB_ETATS];
+  int parent[NB_ETATS];
   bool fige[NB_ETATS];
-  for (int i = 0; i < NB_ETATS; i++) { coutEtat[i] = -1; parent[i] = AUCUN; fige[i] = false; }
+  for (int i = 0; i < NB_ETATS; i++) {
+    coutEtat[i] = -1;
+    parent[i] = AUCUN;
+    fige[i] = false;
+  }
 
   int etatInitial = indiceEtat(noeudOrigine, noeudCible);
   int etatInverse = indiceEtat(noeudCible, noeudOrigine);
@@ -302,7 +303,7 @@ bool calculerItineraire(int destination) {
     coutEtat[etatInitial] = COUT_NOEUD;                          // continuer vers la cible
     coutEtat[etatInverse] = COUT_NOEUD + coutVirage(DEMI_TOUR);  // demi-tour sur l'arête
   } else {
-    coutEtat[etatInitial] = 0;                                   // déjà au centre de la cible
+    coutEtat[etatInitial] = 0;  // déjà au centre de la cible
   }
 
   int etatFinal = AUCUN;
@@ -315,14 +316,20 @@ bool calculerItineraire(int destination) {
     fige[s] = true;
 
     int u = origineEtat(s), v = cibleEtat(s);
-    if (v == destination) { etatFinal = s; break; }
+    if (v == destination) {
+      etatFinal = s;
+      break;
+    }
 
     for (int k = 0; k < MAX_VOISINS; k++) {
       int w = VOISINS[v][k];
       if (w == AUCUN) continue;
       int t = v * MAX_VOISINS + k;
       long c = coutEtat[s] + COUT_NOEUD + coutVirage(directionAuNoeud(u, v, w));
-      if (!fige[t] && (coutEtat[t] < 0 || c < coutEtat[t])) { coutEtat[t] = c; parent[t] = s; }
+      if (!fige[t] && (coutEtat[t] < 0 || c < coutEtat[t])) {
+        coutEtat[t] = c;
+        parent[t] = s;
+      }
     }
   }
   if (etatFinal == AUCUN) return false;
@@ -332,7 +339,7 @@ bool calculerItineraire(int destination) {
   int n = 0;
   for (int s = etatFinal; s != AUCUN; s = parent[s]) pile[n++] = s;
 
-  int debut;   // indice (dans pile) du premier noeud à atteindre
+  int debut;  // indice (dans pile) du premier noeud à atteindre
   if (surArete) {
     actionDepart = (pile[n - 1] == etatInverse) ? DEMI_TOUR : AUCUNE_ACTION;
     departChemin = origineEtat(pile[n - 1]);
@@ -346,7 +353,7 @@ bool calculerItineraire(int destination) {
   longueurChemin = 0;
   for (int i = debut; i >= 0; i--) {
     int u = origineEtat(pile[i]), v = cibleEtat(pile[i]);
-    chemin[longueurChemin]  = v;
+    chemin[longueurChemin] = v;
     actions[longueurChemin] = (i > 0) ? directionAuNoeud(u, v, cibleEtat(pile[i - 1])) : ARRIVEE;
     longueurChemin++;
   }
@@ -364,28 +371,28 @@ void envoyer(const String &msg) {
 
 void envoyerPosition() {
   if (surArete) envoyer("POS " + String(noeudOrigine) + " " + String(noeudCible));
-  else          envoyer("ARR " + String(noeudCible));
+  else envoyer("ARR " + String(noeudCible));
 }
 
 char lettreAction(int action) {
   switch (action) {
-    case GAUCHE:     return 'G';
-    case DROITE:     return 'D';
+    case GAUCHE: return 'G';
+    case DROITE: return 'D';
     case TOUT_DROIT: return 'T';
-    case DEMI_TOUR:  return 'U';
-    case ARRIVEE:    return 'A';
-    default:         return '-';
+    case DEMI_TOUR: return 'U';
+    case ARRIVEE: return 'A';
+    default: return '-';
   }
 }
 
 void envoyerItineraire() {
   String noeuds = "ITIN " + String(departChemin);
-  String dirs   = "DIRS ";
+  String dirs = "DIRS ";
   dirs += lettreAction(actionDepart);
   for (int i = 0; i < longueurChemin; i++) {
     noeuds += " " + String(chemin[i]);
-    dirs   += " ";
-    dirs   += lettreAction(actions[i]);
+    dirs += " ";
+    dirs += lettreAction(actions[i]);
   }
   envoyer(noeuds);
   envoyer(dirs);
@@ -398,41 +405,36 @@ bool vuRecemment(unsigned long h, unsigned long maintenant) {
 
 // Branche = capteur extrême (G2/D2) + C sur le noir à moins de FENETRE_INTERSECTION d'écart.
 // Impossible par simple dérive : G2 et C sont à 65 mm, le ruban fait 19 mm.
-bool detecteIntersection(byte etat) {
+// gauche / droite : branches vues (valides seulement si la fonction renvoie vrai).
+bool detecteIntersection(byte etat, bool &gauche, bool &droite) {
   unsigned long maintenant = millis();
   if (horodatageFinVirage && maintenant - horodatageFinVirage < DELAI_IGNORE_INTERSECTION)
     return false;
 
   if (etat & BIT_G2) horodatageG2 = maintenant;
-  if (etat & BIT_C)  horodatageC  = maintenant;
+  if (etat & BIT_C) horodatageC = maintenant;
   if (etat & BIT_D2) horodatageD2 = maintenant;
 
-  brancheGaucheVue = vuRecemment(horodatageG2, maintenant) && vuRecemment(horodatageC, maintenant);
-  brancheDroiteVue = vuRecemment(horodatageD2, maintenant) && vuRecemment(horodatageC, maintenant);
-  return brancheGaucheVue || brancheDroiteVue;
+  gauche = vuRecemment(horodatageG2, maintenant) && vuRecemment(horodatageC, maintenant);
+  droite = vuRecemment(horodatageD2, maintenant) && vuRecemment(horodatageC, maintenant);
+  return gauche || droite;
 }
 
 // ===================== Manœuvres =====================
-// Avance lente jusqu'au centre du carrefour en relevant les sorties présentes.
-// Retourne vrai si la ligne continue tout droit.
-bool avancerAuCentre(bool &gauche, bool &droite) {
+// Avance lente jusqu'au centre du carrefour en relevant les sorties présentes
+void avancerAuCentre(bool &gauche, bool &droite) {
   appliquerVitessesMoteurs(VITESSE_INTERSECTION, VITESSE_INTERSECTION);
   unsigned long debut = millis(), dernierEnvoi = debut;
-  byte dernierEtat = 0;
 
   while (millis() - debut < DUREE_AVANCE_CENTRAGE) {
     byte e = lireCapteursConfirmes();
-    if (e != 0xFF) {
-      if (millis() - debut < DUREE_LECTURE_BRANCHES) {   // branche de l'autre côté (T, croix)
-        if (e & BIT_G2) gauche = true;
-        if (e & BIT_D2) droite = true;
-      }
-      dernierEtat = e;
+    if (e != 0xFF && millis() - debut < DUREE_LECTURE_BRANCHES) {  // branche de l'autre côté (T, croix)
+      if (e & BIT_G2) gauche = true;
+      if (e & BIT_D2) droite = true;
     }
     renvoyerSiBesoin(VITESSE_INTERSECTION, VITESSE_INTERSECTION, dernierEnvoi);
     delay(3);
   }
-  return (dernierEtat & (BIT_G1 | BIT_C | BIT_D1)) != 0;   // barrette au-delà du carrefour : ligne encore vue ?
 }
 
 // Pivot sur place jusqu'à ce que C quitte la ligne puis en retrouve une.
@@ -453,7 +455,10 @@ bool pivoterJusquALigne(int sens, unsigned long dureeMin, unsigned long timeout)
     if (e != 0xFF) {
       bool centreSurNoir = (e & BIT_C) != 0;
       if (!centreSurNoir) ligneQuittee = true;
-      if (ligneQuittee && centreSurNoir && millis() - debut >= dureeMin) { ligneTrouvee = true; break; }
+      if (ligneQuittee && centreSurNoir && millis() - debut >= dureeMin) {
+        ligneTrouvee = true;
+        break;
+      }
     }
 
     if (sens == GAUCHE) clignotantGauche();   // ← LED gauche clignote en pivot gauche
@@ -481,15 +486,13 @@ bool executerAction(int action, bool depuisNoeud) {
   }
   if (action == GAUCHE || action == DROITE)
     return pivoterJusquALigne(action, DUREE_PIVOT_MIN, TIMEOUT_PIVOT);
-  return true;   // TOUT_DROIT ou AUCUNE_ACTION
+  return true;  // TOUT_DROIT ou AUCUNE_ACTION
 }
 
-// La sortie prévue a-t-elle été vue en traversant le noeud ?
-bool sortieVue(int action, bool gauche, bool droite, bool toutDroit) {
-  if (action == GAUCHE)     return gauche;
-  if (action == DROITE)     return droite;
-  if (action == TOUT_DROIT) return toutDroit;
-  return true;
+// Le suivi repart d'un ordre neuf, sans faux « ligne perdue »
+void relancerSuivi() {
+  ordreMoteurPrecedent = ORDRE_AUCUN;
+  derniereDetectionLigne = millis();
 }
 
 // Remise à zéro du suivi après une manœuvre
@@ -499,9 +502,22 @@ void reinitialiserApresVirage() {
   ordreMoteurPrecedent = ORDRE_AUCUN;
   horodatageOrdre = 0;
   horodatageG2 = horodatageC = horodatageD2 = 0;
-  brancheGaucheVue = brancheDroiteVue = false;
   horodatageFinVirage = millis();
   enTraversee = false;
+}
+
+// ===================== Position =====================
+void placerSurArete(int origine, int cible) {
+  noeudOrigine = origine;
+  noeudCible = cible;
+  surArete = true;
+}
+
+// noeud chemin[indexChemin] atteint : le robot repart vers le suivant
+void passerAuNoeudSuivant() {
+  int noeud = chemin[indexChemin];
+  indexChemin++;
+  placerSurArete(noeud, chemin[indexChemin]);
 }
 
 // ===================== Navigation =====================
@@ -517,9 +533,7 @@ void quitterDepart() {
     arreterNavigation("PIVOT AU DEPART");
     return;
   }
-  noeudOrigine = departChemin;
-  noeudCible   = chemin[0];
-  surArete     = true;
+  placerSurArete(departChemin, chemin[0]);
   envoyerPosition();
   reinitialiserApresVirage();
 }
@@ -529,7 +543,7 @@ void demarrerNavigation(int destination) {
     envoyer("ERR DESTINATION " + String(destination));
     return;
   }
-  if (!surArete && destination == noeudCible) {   // déjà sur place
+  if (!surArete && destination == noeudCible) {  // déjà sur place
     envoyer("ARR " + String(destination));
     return;
   }
@@ -549,35 +563,29 @@ void demarrerNavigation(int destination) {
 // noeud traversé tout droit : pas d'arrêt, le suivi continue à pleine vitesse.
 // Pendant la traversée, suivreLigne() ignore les lectures où une branche est visible.
 void traverserToutDroit() {
-  int noeud = chemin[indexChemin];
-  indexChemin++;
-  noeudOrigine = noeud;
-  noeudCible   = chemin[indexChemin];
-  surArete     = true;
-  enTraversee    = true;
+  passerAuNoeudSuivant();
+  enTraversee = true;
   debutTraversee = millis();
   horodatageG2 = horodatageC = horodatageD2 = 0;
-  brancheGaucheVue = brancheDroiteVue = false;
-  horodatageFinVirage = millis();      // pas de nouvelle détection pendant DELAI_IGNORE_INTERSECTION
+  horodatageFinVirage = millis();  // pas de nouvelle détection pendant DELAI_IGNORE_INTERSECTION
   envoyerPosition();
 }
 
-// Intersection détectée : tout droit = traversée sans arrêt ;
-// sinon avance au centre, arrêt, puis action prévue au noeud (virage ou arrivée)
-void traiterIntersection() {
+// Intersection détectée (gauche / droite = branches déjà vues) : tout droit = traversée sans arrêt ;
+// sinon avance au centre, arrêt, puis action prévue au noeud (virage, demi-tour ou arrivée)
+void traiterIntersection(bool gauche, bool droite) {
   if (actions[indexChemin] == TOUT_DROIT) {
     traverserToutDroit();
     return;
   }
 
-  bool gauche = brancheGaucheVue, droite = brancheDroiteVue;
-  bool toutDroit = avancerAuCentre(gauche, droite);
+  avancerAuCentre(gauche, droite);
   arreterMoteurs();
   delay(DUREE_ARRET);
 
-  int noeud  = chemin[indexChemin];   // = noeudCible
+  int noeud = chemin[indexChemin];  // = noeudCible
   int action = actions[indexChemin];
-  surArete = false;                   // au centre du noeud, en venant de noeudOrigine
+  surArete = false;  // au centre du noeud, en venant de noeudOrigine
 
   if (action == ARRIVEE) {
     navigationEnCours = false;
@@ -587,7 +595,9 @@ void traiterIntersection() {
     reinitialiserApresVirage();
     return;
   }
-  if (VERIFIER_SORTIES && !sortieVue(action, gauche, droite, toutDroit)) {
+  bool sortieVue = (action == GAUCHE) ? gauche : (action == DROITE) ? droite
+                                                                    : true;
+  if (!sortieVue) {
     arreterNavigation("NOEUD " + String(noeud) + " SORTIE " + lettreAction(action) + " NON VUE");
     return;
   }
@@ -596,10 +606,7 @@ void traiterIntersection() {
     return;
   }
 
-  indexChemin++;
-  noeudOrigine = noeud;
-  noeudCible   = chemin[indexChemin];
-  surArete     = true;
+  passerAuNoeudSuivant();
   envoyerPosition();
   reinitialiserApresVirage();
 }
@@ -607,9 +614,13 @@ void traiterIntersection() {
 // ===================== Suivi de ligne =====================
 void suivreLigne() {
   byte etat = lireCapteursConfirmes();
-  if (etat == 0xFF) return;                               // lecture douteuse : on garde l'action
+  if (etat == 0xFF) return;  // lecture douteuse : on garde l'action
 
-  if (detecteIntersection(etat)) { traiterIntersection(); return; }
+  bool gauche = false, droite = false;
+  if (detecteIntersection(etat, gauche, droite)) {
+    traiterIntersection(gauche, droite);
+    return;
+  }
 
   // Traversée d'un noeud tout droit : tant qu'une branche est sous G2 ou D2,
   // on garde l'ordre en cours (sinon la branche ferait braquer la voiture)
@@ -620,12 +631,12 @@ void suivreLigne() {
   }
 
   int ordre;
-  if (etat != 0) {                                        // ligne vue
+  if (etat != 0) {  // ligne vue
     positionLigne = calculerPositionLigne(etat);
     derniereDetectionLigne = millis();
     ordre = positionLigne;
   } else if (millis() - derniereDetectionLigne > DELAI_PERTE_LIGNE) {
-    ordre = ORDRE_ARRET;                                  // ligne perdue
+    ordre = ORDRE_ARRET;  // ligne perdue
   } else {
     ordre = (positionLigne == 0) ? ORDRE_RECHERCHE : positionLigne;  // trou : garde la dernière correction
   }
@@ -643,7 +654,7 @@ void suivreLigne() {
     // Roue opposée à VITESSE_MAX, roue côté ligne ralentie selon l'écart
     int lente = VITESSE_MAX - ECART_VITESSE_ROUES[abs(positionLigne)];
     if (positionLigne < 0) appliquerVitessesMoteurs(lente, VITESSE_MAX);
-    else                   appliquerVitessesMoteurs(VITESSE_MAX, lente);
+    else appliquerVitessesMoteurs(VITESSE_MAX, lente);
   }
 }
 
@@ -670,10 +681,14 @@ void gererObstacle() {
     prochainBip = millis() + random(120, 500);   // silence initial aléatoire
   } else if (obstacle && d > SEUIL_REPART) {
     obstacle = false;
+<<<<<<< HEAD:main/main.ino
     compteurProche = 0;
     digitalWrite(BUZZER_PIN, LOW);
     ordreMoteurPrecedent = ORDRE_AUCUN;    // renvoi immédiat d'un ordre
     derniereDetectionLigne = millis();
+=======
+    relancerSuivi();
+>>>>>>> 0e598c7efd66edc2e2c539008dbee6e72d751311:main.ino
   }
 }
 
@@ -703,9 +718,7 @@ void traiterInit(String arguments) {
   } else if (espace < 0 || indiceEtat(a, b) == AUCUN) {
     envoyer("ERR INIT " + arguments);
   } else {
-    noeudOrigine = a;
-    noeudCible   = b;
-    surArete     = true;
+    placerSurArete(a, b);
     envoyer("ACK INIT " + String(a) + " " + String(b));
     envoyerPosition();
   }
@@ -727,8 +740,7 @@ void traiterLigne(String ligne) {
     envoyer("ACK STOP");
   } else if (ligne == "RESUME") {
     enPause = false;
-    ordreMoteurPrecedent = ORDRE_AUCUN;
-    derniereDetectionLigne = millis();
+    relancerSuivi();
     envoyer("ACK RESUME");
   } else {
     envoyer("ERR ORDRE " + ligne);
@@ -740,7 +752,7 @@ void gererWifi() {
     WiFiClient nouveau = serveur.available();
     if (nouveau) {
       pc = nouveau;
-      envoyerPosition();                   // le PC connaît tout de suite la position
+      envoyerPosition();  // le PC connaît tout de suite la position
     }
   }
   if (!pc || !pc.connected()) return;
@@ -808,7 +820,7 @@ void setup() {
 
   for (int i = 0; i < 5; i++) pinMode(PINS_CAPTEURS[i], INPUT);
 
-  delay(2000);                             // laisse le driver moteur démarrer avant l'I2C
+  delay(2000);  // laisse le driver moteur démarrer avant l'I2C
   Motor.begin(ADRESSE_I2C_DRIVER);
   delay(500);
 
@@ -818,7 +830,7 @@ void setup() {
   Serial.print(statut == WL_AP_LISTENING ? "AP OK, IP " : "AP en erreur, IP ");
   Serial.println(WiFi.localIP());
 
-  derniereDetectionLigne = millis();       // le robot attend un GO (navigationEnCours = false)
+  derniereDetectionLigne = millis();  // le robot attend un GO (navigationEnCours = false)
 }
 
 // ===================== Clignotants LED =====================
