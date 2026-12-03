@@ -37,6 +37,21 @@ SharpIR sharp(SharpIR::GP2Y0A21YK0F, A0);
 const byte BIT_G2 = 0b10000, BIT_G1 = 0b01000, BIT_C = 0b00100, BIT_D1 = 0b00010, BIT_D2 = 0b00001;
 const int  VALEUR_NOIR = 1;
 
+
+
+// ===================== Klaxon =====================
+#define BUZZER_PIN  4        // borne transistor NPN (via résistance 1 kΩ)
+
+// Bip d'obstacle (aléatoire)
+bool          bipObstacleOn = false;      // état HIGH/LOW courant
+unsigned long prochainBip   = 0;          // date du prochain changement d'état
+
+// Anti-rebond obstacle
+int  compteurProche = 0;                  // échantillons consécutifs < SEUIL_ARRET
+const int NBS_POUR_ARRET = 4;             // 4 × 50 ms = 200 ms de confirmation
+
+
+
 // ===================== Vitesses (-100..100) =====================
 const int VITESSE_MAX          = 40;
 const int VITESSE_RECHERCHE    = VITESSE_MAX * 8 / 10;
@@ -212,7 +227,17 @@ int calculerPositionLigne(byte etat) {
 }
 
 int lireDistance() {
-  return max(sharp.getDistance(), sharp.getDistance());   // 2 mesures proches requises pour s'arrêter
+  const int N = 5;
+  int e[N];
+  for (int i = 0; i < N; i++) e[i] = sharp.getDistance();
+
+  // tri (insertion simple) pour prendre la médiane
+  for (int i = 1; i < N; i++) {
+    int v = e[i], j = i - 1;
+    while (j >= 0 && e[j] > v) { e[j + 1] = e[j]; j--; }
+    e[j + 1] = v;
+  }
+  return e[N / 2];   // la médiane rejette les pics isolés (haut OU bas)
 }
 
 // ===================== Graphe : outils =====================
@@ -431,7 +456,7 @@ bool pivoterJusquALigne(int sens, unsigned long dureeMin, unsigned long timeout)
 bool executerAction(int action, bool depuisNoeud) {
   if (action == DEMI_TOUR) {
     if (depuisNoeud) {
-      rouler(-VITESSE_INTERSECTION, DUREE_RECUL);
+      reculerAvecBip(DUREE_RECUL);
       arreterMoteurs();
       delay(DUREE_ARRET);
     }
@@ -608,16 +633,41 @@ void gererObstacle() {
   horodatageSharp = millis();
 
   int d = lireDistance();
-  if (!obstacle && d < SEUIL_ARRET) {
+
+  // Anti-rebond : on compte les lectures consécutives sous le seuil
+  if (d < SEUIL_ARRET) {
+    if (compteurProche < NBS_POUR_ARRET) compteurProche++;
+  } else {
+    compteurProche = 0;
+  }
+
+  if (!obstacle && compteurProche >= NBS_POUR_ARRET) {
     obstacle = true;
     arreterMoteurs();
+    bipObstacleOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
+    prochainBip = millis() + random(120, 500);   // silence initial aléatoire
   } else if (obstacle && d > SEUIL_REPART) {
     obstacle = false;
+    compteurProche = 0;
+    digitalWrite(BUZZER_PIN, LOW);
     ordreMoteurPrecedent = ORDRE_AUCUN;    // renvoi immédiat d'un ordre
-    derniereDetectionLigne = millis();     // pas de faux « ligne perdue » à la reprise
+    derniereDetectionLigne = millis();
   }
 }
 
+// Bip aléatoire tant qu'un obstacle est présent (appelé à chaque loop)
+void bipObstacleAleatoire() {
+  if (!obstacle) return;
+  if (millis() < prochainBip) return;
+
+  bipObstacleOn = !bipObstacleOn;
+  digitalWrite(BUZZER_PIN, bipObstacleOn ? HIGH : LOW);
+
+  // Durées de son et de silence aléatoires → rythme irrégulier
+  if (bipObstacleOn) prochainBip = millis() + random( 60, 180);  // bip
+  else               prochainBip = millis() + random(120, 550);  // silence
+}
 // ===================== Wi-Fi : réception =====================
 void traiterInit(String arguments) {
   arguments.trim();
@@ -686,9 +736,39 @@ void gererWifi() {
   }
 }
 
+
+
+// Recule lentement en émettant des bips courts de « marche arrière ».
+void reculerAvecBip(unsigned long duree) {
+  appliquerVitessesMoteurs(-VITESSE_INTERSECTION, -VITESSE_INTERSECTION);
+  unsigned long debut = millis(), dernierEnvoi = debut;
+  unsigned long dernierBip = 0;
+  bool bipOn = false;
+
+  while (millis() - debut < duree) {
+    renvoyerSiBesoin(-VITESSE_INTERSECTION, -VITESSE_INTERSECTION, dernierEnvoi);
+
+    if (millis() - dernierBip >= 300) {      // bip 100 ms / silence 100 ms
+      dernierBip = millis();
+      bipOn = !bipOn;
+      digitalWrite(BUZZER_PIN, bipOn ? HIGH : LOW);
+    }
+    delay(5);
+  }
+  digitalWrite(BUZZER_PIN, LOW);             // silence en fin de recul
+}
+
+
+
 // ===================== Programme =====================
 void setup() {
   Serial.begin(9600);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);   // klaxon éteint au démarrage
+
+randomSeed(analogRead(A1) + millis()); 
+
+
   for (int i = 0; i < 5; i++) pinMode(PINS_CAPTEURS[i], INPUT);
 
   delay(2000);                             // laisse le driver moteur démarrer avant l'I2C
@@ -707,6 +787,9 @@ void setup() {
 void loop() {
   gererWifi();
   gererObstacle();
+  bipObstacleAleatoire();
+  
+  
 
   if (navigationEnCours && !obstacle && !enPause) {
     suivreLigne();
