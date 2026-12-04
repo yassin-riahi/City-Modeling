@@ -375,6 +375,7 @@
       let enErreur = false;
       let destNav = null; // destination de la navigation en cours
       let vmaxRobot = null; // vitesse max en cours sur le robot
+      let positionConnue = false; // position reçue du robot : ne pas la remplacer par celle par défaut
 
       // Sur téléphone, réglages et journal sont repliés au départ
       if (MOBILE) {
@@ -387,7 +388,7 @@
         .then((r) => r.json())
         .then((g) => {
           GRAPH = g;
-          [robotA, robotB] = g.start; // point 0 : sur l'arête 12 -> 1
+          if (!positionConnue) [robotA, robotB] = g.start; // point 0 : sur l'arête 12 -> 1
           ["dest", "initA", "initB"].forEach((id) => {
             const sel = $(id);
             g.nodes.forEach((n) => {
@@ -631,10 +632,17 @@
           toast(d.msg);
         } else addLog("OUT", d.msg);
       });
-      socket.on("robot_msg", (d) => {
-        const m = d.msg.trim();
+      socket.on("robot_msg", (d) => traiterMessage(d.msg, true));
+      // État mémorisé par le serveur, envoyé à l'ouverture de la page : relu sans journal ni bandeau
+      socket.on("etat", (d) => d.msgs.forEach((m) => traiterMessage(m, false)));
+
+      // direct = message reçu à l'instant (journal + bandeau d'erreur) ; sinon relecture de l'état
+      function traiterMessage(msg, direct) {
+        const m = msg.trim();
         const parts = m.split(/\s+/);
-        addLog(parts[0] === "ERR" ? "ERR" : "IN", m);
+        if (direct) addLog(parts[0] === "ERR" ? "ERR" : "IN", m);
+        if (["POS", "ARR"].includes(parts[0]) || (parts[0] === "ACK" && parts[1] === "INIT"))
+          positionConnue = true;
 
         // ITIN 12 1 6 5  -> point de départ puis nœuds, surligne le chemin
         if (parts[0] === "ITIN") {
@@ -673,7 +681,7 @@
         }
         // ERR ... -> bandeau rouge ; les erreurs de pivot / sortie arrêtent la navigation
         if (parts[0] === "ERR") {
-          toast(m);
+          if (direct) toast(m);
           const refusSimple = ["VMAX", "INIT", "GO", "ORDRE", "DESTINATION", "CHEMIN"];
           if (!refusSimple.includes(parts[1])) {
             enNavigation = false;
@@ -694,7 +702,7 @@
           $("vmaxChoix").textContent = v;
         }
         majInterface();
-      });
+      }
     </script>
   </body>
 </html>

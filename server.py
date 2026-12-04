@@ -41,6 +41,51 @@ socketio = SocketIO(app, cors_allowed_origins="*")
 sock = None          # socket TCP vers le robot
 sock_lock = threading.Lock()
 
+# Dernier état connu du robot, renvoyé à chaque page qui s'ouvre (le robot n'envoie
+# sa position et sa vitesse qu'à la connexion TCP, puis seulement quand elles changent).
+etat = {}            # clé -> dernier message du robot (vmax, go, itin, dirs, position, pause)
+etat_lock = threading.Lock()
+ORDRE_ETAT = ['vmax', 'go', 'itin', 'dirs', 'position', 'pause']  # ordre de relecture par la page
+REFUS_SIMPLES = {'VMAX', 'INIT', 'GO', 'ORDRE', 'DESTINATION', 'CHEMIN'}  # ERR qui n'arrêtent pas la navigation
+
+
+def memoriser(msg):
+    """Met à jour l'état connu à partir d'un message du robot."""
+    p = msg.split()
+    if not p:
+        return
+    with etat_lock:
+        if p[0] == 'POS':
+            etat['position'] = msg
+        elif p[0] == 'ARR':                       # arrivée : fin de navigation
+            etat['position'] = msg
+            etat.pop('go', None)
+        elif p[0] == 'VMAX':
+            etat['vmax'] = msg
+        elif p[0] == 'ITIN':
+            etat['itin'] = msg
+        elif p[0] == 'DIRS':
+            etat['dirs'] = msg
+        elif p[0] == 'ACK' and len(p) > 1:
+            if p[1] == 'GO':
+                etat['go'] = msg
+                etat.pop('pause', None)
+            elif p[1] == 'VMAX':
+                etat['vmax'] = msg
+            elif p[1] == 'INIT':
+                etat['position'] = msg
+            elif p[1] == 'STOP':
+                etat['pause'] = msg
+            elif p[1] == 'RESUME':
+                etat.pop('pause', None)
+        elif p[0] == 'ERR' and len(p) > 1 and p[1] not in REFUS_SIMPLES:
+            etat.pop('go', None)                  # pivot ou sortie ratés : navigation arrêtée
+
+
+def etat_actuel():
+    with etat_lock:
+        return [etat[k] for k in ORDRE_ETAT if k in etat]
+
 
 # ---------------- Connexion TCP au robot ----------------
 def connect_robot():
@@ -52,6 +97,8 @@ def connect_robot():
             s.connect((ROBOT_IP, ROBOT_PORT))
             with sock_lock:
                 sock = s
+            with etat_lock:
+                etat.clear()  # le robot a pu redémarrer : il renvoie aussitôt position et vitesse
             print("[TCP] Connecté au robot")
             socketio.emit('status', {'connected': True}, namespace='/')
             # Boucle de lecture des réponses du robot
@@ -67,6 +114,7 @@ def connect_robot():
                         msg = line.decode('utf-8', 'ignore').strip()
                         if msg:
                             print(f"[ROBOT] {msg}")
+                            memoriser(msg)
                             socketio.emit('robot_msg', {'msg': msg}, namespace='/')
                 except socket.timeout:
                     continue
@@ -112,6 +160,7 @@ def on_connect():
     with sock_lock:
         connecte = sock is not None
     emit('status', {'connected': connecte})
+    emit('etat', {'msgs': etat_actuel()})  # position, vitesse, itinéraire, navigation, pause
 
 
 @socketio.on('cmd', namespace='/')
