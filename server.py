@@ -14,8 +14,7 @@ ROBOT_IP   = "192.168.4.1"   # IP du robot en point d'accès
 ROBOT_PORT = 80              # port du WiFiServer dans main.ino
 
 # ------------------------- CIRCUIT ------------------------------
-# Mêmes données que COORD_X / COORD_Y / VOISINS dans main.ino (à garder identiques).
-# Coordonnées du PDF (nœud 4 à l'origine, y vers le haut). À remplacer par celles du vrai circuit.
+# Mêmes données que COORD_X / COORD_Y / VOISINS dans main.ino
 COORD = {
     1: (2, 4), 2: (0, 4), 3: (0, 2), 4: (0, 0), 5: (2, 0), 6: (2, 2),
     7: (5, 0), 8: (5, 2), 9: (7, 0), 10: (7, 2), 11: (7, 4), 12: (5, 4),
@@ -24,7 +23,7 @@ VOISINS = {
     1: [2, 6, 12], 2: [1, 3], 3: [2, 4, 6], 4: [3, 5], 5: [4, 6, 7], 6: [1, 3, 5, 8],
     7: [5, 8, 9], 8: [6, 7, 10, 12], 9: [7, 10], 10: [8, 9, 11], 11: [10, 12], 12: [1, 8, 11],
 }
-# Point 0 du sujet : sur l'arête 12 -> 1 (position par défaut du robot)
+# Point 0 : sur l'arête 12 -> 1 (position par défaut du robot)
 POSITION_DEPART = (12, 1)
 
 # Conversion en pixels pour la carte (x vers la droite, y vers le bas)
@@ -101,12 +100,20 @@ def index():
 
 @app.route('/graph')
 def graph():
-    """Envoie le circuit (nœuds, arêtes, position de départ) au navigateur."""
+    """Envoie le circuit (noeuds, arêtes, position de départ) au navigateur."""
     nodes = [{'id': k, 'x': v[0], 'y': v[1]} for k, v in NOEUDS.items()]
     return jsonify({'nodes': nodes, 'edges': ARETES, 'start': POSITION_DEPART})
 
 
 # ---------------- Événements SocketIO ----------------
+@socketio.on('connect', namespace='/')
+def on_connect():
+    """Un navigateur ouvert après la connexion au robot reçoit tout de suite l'état actuel."""
+    with sock_lock:
+        connecte = sock is not None
+    emit('status', {'connected': connecte})
+
+
 @socketio.on('cmd', namespace='/')
 def on_cmd(data):
     cmd = data.get('cmd', '').strip()
