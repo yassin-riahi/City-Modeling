@@ -125,11 +125,62 @@ const int GAUCHE = -1, TOUT_DROIT = 0, DROITE = 1, DEMI_TOUR = 2, AUCUNE_ACTION 
 const long COUT_NOEUD = 100;  // 1 noeud pèse plus que tous les virages possibles
 
 // ===================== Wi-Fi =====================
+#define ID_VOITURE 1 
+#define HAS_BUZZER true
+#define HAS_LEDS true
+
 const char *SSID_AP = "ACAR-Robot";
 const char *PASS_AP = "acarpass123";  // >= 8 caractères
-WiFiServer serveur(80);
-WiFiClient pc;
+const char *IP_SERVEUR   = "192.168.137.1"; // IP FIXE du PC serveur
+const int   PORT_SERVEUR = 8000;
+
+WiFiClient pc;                 // connexion SORTANTE vers le PC
 String tamponReception = "";
+
+void gererConnexion() {
+  // 1) Reconnexion automatique au réseau et au PC
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.begin(SSID_RESEAU, PASS_RESEAU);
+    delay(2000);
+    return;   // on réessaiera au prochain tour de loop()
+  }
+
+  if (!pc || !pc.connected()) {
+    pc.stop();
+    if (pc.connect(IP_SERVEUR, PORT_SERVEUR)) {
+      Serial.println(">>> Connecté au PC !");
+      pc.print(ID_VOITURE);
+      pc.println(" HELLO");          // la voiture se présente
+    } else {
+      Serial.println("Échec connexion PC, nouvel essai...");
+    }
+    return;
+  }
+
+  // 2) Lecture des commandes (lignes terminées par \n)
+  while (pc.available()) {
+    char c = pc.read();
+    if (c == '\n') {
+      // ⚠️ remplace ce qui suit par ton nom réel de fonction SI différent
+      // ex. traiterLigne(tamponReception);
+      tamponReception = "";
+    } else {
+      tamponReception += c;
+    }
+  }
+}
+
+
+// Heartbeat / reconnexion
+const unsigned long PERIODE_HEARTBEAT = 2000;  // envoi périodique de l'état
+unsigned long dernierHeartbeat = 0;
+unsigned long dernierEssaiCo = 0;
+const unsigned long INTERVALLE_RECONNEXION = 3000;
+
+
+// WiFiServer serveur(80);
+// WiFiClient pc;
+// String tamponReception = "";
 
 // ===================== État =====================
 // Position
@@ -960,6 +1011,13 @@ void gererWifi() {
   }
 }
 
+void envoyer(String msg) {
+  if (pc.connected()) {
+    pc.println(String(ID_VOITURE) + " " + msg);
+  }
+}
+
+
 // ===================== Programme =====================
 void setup() {
   Serial.begin(9600);
@@ -980,17 +1038,31 @@ void setup() {
   Motor.begin(ADRESSE_I2C_DRIVER);
   delay(500);
 
-  WiFi.disconnect();
-  int statut = WiFi.beginAP(SSID_AP, PASS_AP);
-  serveur.begin();
-  Serial.print(statut == WL_AP_LISTENING ? "AP OK, IP " : "AP en erreur, IP ");
-  Serial.println(WiFi.localIP());
+WiFi.disconnect();
+WiFi.begin(SSID_RESEAU, PASS_RESEAU);
+Serial.print("Connexion au hotspot...");
+unsigned long t = millis();
+while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) {
+  delay(500); Serial.print(".");
+}
+if (WiFi.status() == WL_CONNECTED) {
+  Serial.print(" OK, IP robot : ");
+  Serial.println(WiFi.localIP());          // ex. 192.168.137.x
+} else {
+  Serial.println(" ECHEC (verifie le hotspot)");
+}
 
   derniereDetectionLigne = millis();  // le robot attend un GO (navigationEnCours = false)
 }
 
 void loop() {
-  gererWifi();
+    // reconnexion auto au hotspot si on le perd
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect();
+    WiFi.begin(SSID_RESEAU, PASS_RESEAU);
+  }
+
+  gererConnexion();
   gererObstacle();
   bipObstacleAleatoire();
   if (arriveeSignalee) warning();
