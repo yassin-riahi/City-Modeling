@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ACAR — Contrôle Robot</title>
+    <script src="/static/socket.io.min.js"></script>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        font-family: sans-serif;
+        margin: 0;
+        background: #111;
+        color: #eee;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        height: 100dvh;
+      }
+
+      /* ---------- Bandeau ---------- */
+      header {
+        padding: 10px 16px;
+        background: #1a1a2e;
+        border-bottom: 2px solid #0f9;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px 12px;
+      }
+      .dot {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #f44;
+        margin-right: 6px;
+        vertical-align: middle;
+      }
+      .dot.ok {
+        background: #0f9;
+      }
+      .badge {
+        margin-left: auto;
+        padding: 4px 10px;
+        border-radius: 12px;
+        font-size: 13px;
+        font-weight: bold;
+        background: #333;
+        color: #ccc;
+      }
+      .badge.route {
+        background: #36c;
+        color: #fff;
+      }
+      .badge.arret {
+        background: #333;
+        color: #eee;
+      }
+      .badge.pause {
+        background: #c80;
+        color: #fff;
+      }
+      .badge.erreur {
+        background: #e33;
+        color: #fff;
+      }
+
+      /* ---------- Bandeau d'erreur temporaire ---------- */
+      #toast {
+        position: fixed;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: 92vw;
+        background: #e33;
+        color: #fff;
+        padding: 10px 16px;
+        border-radius: 6px;
+        font-weight: bold;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+        z-index: 20;
+        display: none;
+      }
+
+      /* ---------- Disposition ---------- */
+      #wrap {
+        flex: 1;
+        display: flex;
+        min-height: 0;
+      }
+      #map {
+        flex: 1;
+        background: #000;
+        position: relative;
+        overflow: hidden;
+        min-height: 0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      #aide {
+        position: absolute;
+        left: 10px;
+        bottom: 8px;
+        font-size: 12px;
+        color: #777;
+        pointer-events: none;
+      }
+      #side {
+        width: 340px;
+        background: #1a1a2e;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow-y: auto;
+      }
+
+      /* ---------- Commandes ---------- */
+      button {
+        min-height: 44px;
+        padding: 12px;
+        font-size: 16px;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        font-weight: bold;
+        width: 100%;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      #btnStop {
+        background: #e33;
+        color: #fff;
+      }
+      #btnResume {
+        background: #3a3;
+        color: #fff;
+      }
+      #btnGo {
+        background: #36c;
+        color: #fff;
+      }
+      #btnInit {
+        background: #a3c;
+        color: #fff;
+      }
+      #btnVmax {
+        background: #c80;
+        color: #fff;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      input,
+      select {
+        min-height: 44px;
+        padding: 10px;
+        font-size: 16px; /* 16 px : pas de zoom automatique sur iPhone */
+        border: none;
+        border-radius: 6px;
+        background: #222;
+        color: #eee;
+        width: 100%;
+      }
+      input[type="range"] {
+        padding: 0;
+        background: none;
+        accent-color: #c80;
+      }
+      .titre {
+        font-size: 13px;
+        color: #0f9;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        font-weight: bold;
+      }
+      .carte {
+        background: #151528;
+        border: 1px solid #2a2a44;
+        border-radius: 8px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      #stopbar {
+        display: flex;
+        gap: 8px;
+      }
+      #stopbar button {
+        min-height: 56px;
+        font-size: 18px;
+      }
+
+      /* Sections repliables */
+      details {
+        background: #151528;
+        border: 1px solid #2a2a44;
+        border-radius: 8px;
+      }
+      summary {
+        padding: 12px;
+        min-height: 44px;
+        cursor: pointer;
+        font-size: 13px;
+        color: #0f9;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        font-weight: bold;
+        list-style: none;
+        user-select: none;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary::before {
+        content: "▸ ";
+      }
+      details[open] summary::before {
+        content: "▾ ";
+      }
+      .contenu {
+        padding: 0 12px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      #path {
+        background: #222;
+        padding: 10px;
+        border-radius: 6px;
+        font-family: monospace;
+        word-break: break-word;
+      }
+      #log {
+        background: #000;
+        border-radius: 6px;
+        padding: 10px;
+        font-family: monospace;
+        font-size: 12px;
+        overflow-y: auto;
+        height: 220px;
+      }
+      .log-line {
+        margin: 2px 0;
+      }
+      .log-heure {
+        color: #666;
+      }
+      .dir-in {
+        color: #6cf;
+      }
+      .dir-out {
+        color: #fa4;
+      }
+      .dir-err {
+        color: #f66;
+      }
+
+      /* ---------- Téléphone ---------- */
+      @media (max-width: 767px) {
+        body {
+          height: auto;
+          min-height: 100vh;
+        }
+        #wrap {
+          flex-direction: column;
+        }
+        #map {
+          flex: none;
+          height: 45vh;
+        }
+        #side {
+          width: 100%;
+          overflow: visible;
+          padding-bottom: 90px; /* place pour la barre STOP / RESUME */
+        }
+        #stopbar {
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+          background: #1a1a2e;
+          border-top: 2px solid #0f9;
+          z-index: 10;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span><span class="dot" id="statusDot"></span><b>ACAR</b></span>
+      <span id="statusText">Connexion au robot...</span>
+      <span class="badge" id="badge">—</span>
+    </header>
+    <div id="toast"></div>
+
+    <div id="wrap">
+      <div id="map">
+        <canvas id="cv"></canvas>
+        <div id="aide">Toucher un nœud pour le choisir comme destination</div>
+      </div>
+
+      <div id="side">
+        <div id="stopbar">
+          <button id="btnStop">🔴 STOP</button>
+          <button id="btnResume">🟢 RESUME</button>
+        </div>
+
+        <div class="carte">
+          <div class="titre">Navigation</div>
+          <select id="dest"></select>
+          <button id="btnGo">GO</button>
+          <div id="path">Itinéraire : —</div>
+          <div id="pos">Position : —</div>
+        </div>
+
+        <details id="reglages" open>
+          <summary>Réglages</summary>
+          <div class="contenu">
+            <label>Position initiale (robot à l'arrêt) : sur l'arête</label>
+            <div class="row">
+              <select id="initA"></select>
+              <span>→</span>
+              <select id="initB"></select>
+            </div>
+            <button id="btnInit">INIT position</button>
+            <label
+              >Vitesse max (robot à l'arrêt) : <b id="vmaxChoix">40</b>
+              <span id="vmaxRobot" style="color: #888">(robot : —)</span>
+            </label>
+            <input
+              type="range"
+              id="vmax"
+              min="20"
+              max="80"
+              step="5"
+              value="40"
+            />
+            <button id="btnVmax">Appliquer la vitesse</button>
+          </div>
+        </details>
+
+        <details id="journal" open>
+          <summary>Journal</summary>
+          <div class="contenu"><div id="log"></div></div>
+        </details>
+      </div>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const socket = io();
+      const MOBILE = window.matchMedia("(max-width: 767px)").matches;
+      const LOG_MAX = 100;
+
+      let GRAPH = null;
+      let pathNodes = []; // itinéraire courant (ITIN)
+      let robotA = null; // POS a b : le robot roule sur l'arête a -> b
+      let robotB = null; //   ARR n : robotA = null, robotB = n (arrêté au nœud n)
+      let connecte = false;
+      let enNavigation = false;
+      let enPause = false;
+      let enErreur = false;
+      let destNav = null; // destination de la navigation en cours
+      let vmaxRobot = null; // vitesse max en cours sur le robot
+      let positionConnue = false; // position reçue du robot : ne pas la remplacer par celle par défaut
+
+      // Sur téléphone, réglages et journal sont repliés au départ
+      if (MOBILE) {
+        $("reglages").open = false;
+        $("journal").open = false;
+      }
+
+      // ---- Chargement du circuit ----
+      fetch("/graph")
+        .then((r) => r.json())
+        .then((g) => {
+          GRAPH = g;
+          if (!positionConnue) [robotA, robotB] = g.start; // point 0 : sur l'arête 12 -> 1
+          ["dest", "initA", "initB"].forEach((id) => {
+            const sel = $(id);
+            g.nodes.forEach((n) => {
+              const o = document.createElement("option");
+              o.value = n.id;
+              o.textContent = "Nœud " + n.id;
+              sel.appendChild(o);
+            });
+          });
+          $("initA").value = g.start[0];
+          $("initB").value = g.start[1];
+          majInterface();
+        });
+
+      // ---- Carte : mise à l'échelle automatique ----
+      const cv = $("cv");
+      const ctx = cv.getContext("2d");
+      let vue = { s: 1, ox: 0, oy: 0 }; // coordonnées serveur -> pixels écran
+
+      function resize() {
+        const dpr = window.devicePixelRatio || 1;
+        const w = cv.clientWidth,
+          h = cv.clientHeight;
+        cv.width = Math.round(w * dpr);
+        cv.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // dessin en pixels CSS, net sur écran haute densité
+        draw();
+      }
+      window.addEventListener("resize", resize);
+      new ResizeObserver(resize).observe($("map"));
+
+      function calculerVue() {
+        const xs = GRAPH.nodes.map((n) => n.x),
+          ys = GRAPH.nodes.map((n) => n.y);
+        const minX = Math.min(...xs),
+          maxX = Math.max(...xs),
+          minY = Math.min(...ys),
+          maxY = Math.max(...ys);
+        const marge = 30;
+        const w = cv.clientWidth,
+          h = cv.clientHeight;
+        const s = Math.min(
+          (w - 2 * marge) / (maxX - minX || 1),
+          (h - 2 * marge) / (maxY - minY || 1),
+        );
+        vue = {
+          s,
+          ox: (w - (maxX - minX) * s) / 2 - minX * s,
+          oy: (h - (maxY - minY) * s) / 2 - minY * s,
+        };
+      }
+      const px = (n) => ({ x: vue.ox + n.x * vue.s, y: vue.oy + n.y * vue.s });
+      const rayonNoeud = () => Math.max(13, Math.min(18, vue.s * 0.15));
+
+      function draw() {
+        if (!GRAPH) return;
+        calculerVue();
+        ctx.clearRect(0, 0, cv.clientWidth, cv.clientHeight);
+        const r = rayonNoeud();
+        const ep = Math.max(3, r * 0.25);
+
+        // arêtes (en gris), itinéraire (en vert), arête du robot (en orange)
+        GRAPH.edges.forEach((e) => {
+          const a = px(nodeOf(e[0])),
+            b = px(nodeOf(e[1]));
+          const onRobot =
+            robotA !== null &&
+            ((robotA === e[0] && robotB === e[1]) ||
+              (robotA === e[1] && robotB === e[0]));
+          ctx.lineWidth = onRobot ? ep * 2 : ep;
+          ctx.strokeStyle = onRobot
+            ? "#f80"
+            : edgeOnPath(e[0], e[1])
+              ? "#0f9"
+              : "#444";
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        });
+
+        // nœuds (la cible du robot en orange, la destination choisie cerclée de vert)
+        const dest = Number($("dest").value);
+        GRAPH.nodes.forEach((n) => {
+          const p = px(n);
+          if (n.id === dest) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r + 6, 0, 2 * Math.PI);
+            ctx.strokeStyle = "#0f9";
+            ctx.lineWidth = 3;
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r, 0, 2 * Math.PI);
+          ctx.fillStyle = n.id === robotB ? "#f80" : "#36c";
+          ctx.fill();
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold " + Math.round(r * 0.8) + "px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(n.id, p.x, p.y);
+        });
+      }
+      function nodeOf(id) {
+        return GRAPH.nodes.find((n) => n.id === id);
+      }
+      function edgeOnPath(a, b) {
+        for (let i = 0; i < pathNodes.length - 1; i++) {
+          if (
+            (pathNodes[i] === a && pathNodes[i + 1] === b) ||
+            (pathNodes[i] === b && pathNodes[i + 1] === a)
+          )
+            return true;
+        }
+        return false;
+      }
+
+      // Toucher / cliquer un nœud : il devient la destination
+      cv.addEventListener("click", (ev) => {
+        if (!GRAPH) return;
+        const rect = cv.getBoundingClientRect();
+        const x = ev.clientX - rect.left,
+          y = ev.clientY - rect.top;
+        const zone = Math.max(rayonNoeud() + 8, 24); // zone tactile généreuse
+        let meilleur = null,
+          dMin = Infinity;
+        GRAPH.nodes.forEach((n) => {
+          const p = px(n);
+          const d = Math.hypot(p.x - x, p.y - y);
+          if (d < zone && d < dMin) {
+            dMin = d;
+            meilleur = n;
+          }
+        });
+        if (meilleur) {
+          $("dest").value = meilleur.id;
+          majInterface();
+        }
+      });
+      $("dest").onchange = majInterface;
+
+      // ---- Journal ----
+      function addLog(dir, msg) {
+        const d = $("log");
+        const cls =
+          dir === "IN" ? "dir-in" : dir === "OUT" ? "dir-out" : "dir-err";
+        const l = document.createElement("div");
+        l.className = "log-line " + cls;
+        const heure = new Date().toLocaleTimeString("fr-FR");
+        l.innerHTML = '<span class="log-heure"></span> ';
+        l.firstChild.textContent = heure;
+        l.appendChild(document.createTextNode(`[${dir}] ${msg}`));
+        d.appendChild(l);
+        while (d.children.length > LOG_MAX) d.removeChild(d.firstChild);
+        d.scrollTop = d.scrollHeight;
+      }
+
+      // ---- Bandeau d'erreur ----
+      let toastTimer = null;
+      function toast(msg) {
+        const t = $("toast");
+        t.textContent = msg;
+        t.style.display = "block";
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => (t.style.display = "none"), 4000);
+      }
+
+      // ---- Boutons ----
+      const envoyer = (cmd) => socket.emit("cmd", { cmd });
+      $("btnStop").onclick = () => envoyer("STOP");
+      $("btnResume").onclick = () => envoyer("RESUME");
+      $("btnGo").onclick = () => envoyer("GO " + $("dest").value);
+      $("btnInit").onclick = () =>
+        envoyer("INIT " + $("initA").value + " " + $("initB").value);
+
+      // Vitesse max : le curseur choisit, le bouton envoie « VMAX n »
+      const vmax = $("vmax");
+      vmax.oninput = () => {
+        $("vmaxChoix").textContent = vmax.value;
+        majInterface();
+      };
+      $("btnVmax").onclick = () => envoyer("VMAX " + vmax.value);
+
+      // ---- Affichage de l'état ----
+      function majInterface() {
+        // Position
+        $("pos").textContent =
+          robotA === null
+            ? "Position : arrêté au nœud " + robotB
+            : "Position : sur l'arête " + robotA + " → " + robotB;
+
+        // Badge d'état du robot
+        const badge = $("badge");
+        if (!connecte) {
+          badge.className = "badge";
+          badge.textContent = "Hors ligne";
+        } else if (enPause) {
+          badge.className = "badge pause";
+          badge.textContent = "En pause";
+        } else if (enNavigation) {
+          badge.className = "badge route";
+          badge.textContent = "En route → " + destNav;
+        } else if (enErreur) {
+          badge.className = "badge erreur";
+          badge.textContent = "Erreur";
+        } else {
+          badge.className = "badge arret";
+          badge.textContent =
+            robotA === null
+              ? "Arrêté au nœud " + robotB
+              : "À l'arrêt sur " + robotA + " → " + robotB;
+        }
+
+        // Boutons : rien sans connexion ; vitesse seulement si elle change
+        ["btnStop", "btnResume", "btnGo", "btnInit"].forEach(
+          (id) => ($(id).disabled = !connecte),
+        );
+        $("btnVmax").disabled =
+          !connecte || (vmaxRobot !== null && Number(vmax.value) === vmaxRobot);
+        $("btnGo").textContent = $("dest").value
+          ? "GO → nœud " + $("dest").value
+          : "GO";
+        draw();
+      }
+
+      // ---- Réception ----
+      socket.on("status", (d) => {
+        connecte = d.connected;
+        $("statusDot").className = "dot" + (connecte ? " ok" : "");
+        $("statusText").textContent = connecte
+          ? "Robot connecté"
+          : "Robot non connecté";
+        majInterface();
+      });
+      socket.on("log", (d) => {
+        if (d.dir === "ERREUR") {
+          addLog("ERR", d.msg);
+          toast(d.msg);
+        } else addLog("OUT", d.msg);
+      });
+      socket.on("robot_msg", (d) => traiterMessage(d.msg, true));
+      // État mémorisé par le serveur, envoyé à l'ouverture de la page : relu sans journal ni bandeau
+      socket.on("etat", (d) => d.msgs.forEach((m) => traiterMessage(m, false)));
+
+      // direct = message reçu à l'instant (journal + bandeau d'erreur) ; sinon relecture de l'état
+      function traiterMessage(msg, direct) {
+        const m = msg.trim();
+        const parts = m.split(/\s+/);
+        if (direct) addLog(parts[0] === "ERR" ? "ERR" : "IN", m);
+        if (
+          ["POS", "ARR"].includes(parts[0]) ||
+          (parts[0] === "ACK" && parts[1] === "INIT")
+        )
+          positionConnue = true;
+
+        // ITIN 12 1 6 5  -> point de départ puis nœuds, surligne le chemin
+        if (parts[0] === "ITIN") {
+          pathNodes = parts.slice(1).map(Number);
+          $("path").textContent = "Itinéraire : " + pathNodes.join(" → ");
+        }
+        // DIRS - G T A  -> action au départ puis à chaque nœud
+        if (parts[0] === "DIRS") {
+          $("path").textContent += "  (" + parts.slice(1).join(" ") + ")";
+        }
+        // POS a b  -> le robot roule sur l'arête a -> b
+        if (parts[0] === "POS") {
+          robotA = Number(parts[1]);
+          robotB = Number(parts[2]);
+        }
+        // ARR n  -> arrêté au centre du nœud n (fin de navigation)
+        if (parts[0] === "ARR") {
+          robotA = null;
+          robotB = Number(parts[1]);
+          enNavigation = false;
+        }
+        if (parts[0] === "ACK") {
+          if (parts[1] === "GO") {
+            enNavigation = true;
+            enPause = false;
+            enErreur = false;
+            destNav = Number(parts[2]);
+          }
+          if (parts[1] === "STOP") enPause = true;
+          if (parts[1] === "RESUME") enPause = false;
+          if (parts[1] === "INIT") {
+            robotA = Number(parts[2]);
+            robotB = Number(parts[3]);
+            enErreur = false;
+          }
+        }
+        // ERR ... -> bandeau rouge ; les erreurs de pivot / sortie arrêtent la navigation
+        if (parts[0] === "ERR") {
+          if (direct) toast(m);
+          const refusSimple = [
+            "VMAX",
+            "INIT",
+            "GO",
+            "ORDRE",
+            "DESTINATION",
+            "CHEMIN",
+          ];
+          if (!refusSimple.includes(parts[1])) {
+            enNavigation = false;
+            enErreur = true;
+          }
+        }
+        // VMAX n (à la connexion) ou ACK VMAX n (après réglage) -> vitesse en cours sur le robot
+        const v =
+          parts[0] === "VMAX"
+            ? parts[1]
+            : parts[0] === "ACK" && parts[1] === "VMAX"
+              ? parts[2]
+              : null;
+        if (v !== null) {
+          vmaxRobot = Number(v);
+          $("vmaxRobot").textContent = "(robot : " + v + ")";
+          vmax.value = v;
+          $("vmaxChoix").textContent = v;
+        }
+        majInterface();
+      }
+    </script>
+  </body>
+</html>
