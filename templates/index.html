@@ -347,7 +347,14 @@
               >Vitesse max (robot à l'arrêt) : <b id="vmaxChoix">40</b>
               <span id="vmaxRobot" style="color: #888">(robot : —)</span>
             </label>
-            <input type="range" id="vmax" min="20" max="80" step="5" value="40" />
+            <input
+              type="range"
+              id="vmax"
+              min="20"
+              max="80"
+              step="5"
+              value="40"
+            />
             <button id="btnVmax">Appliquer la vitesse</button>
           </div>
         </details>
@@ -641,7 +648,10 @@
         const m = msg.trim();
         const parts = m.split(/\s+/);
         if (direct) addLog(parts[0] === "ERR" ? "ERR" : "IN", m);
-        if (["POS", "ARR"].includes(parts[0]) || (parts[0] === "ACK" && parts[1] === "INIT"))
+        if (
+          ["POS", "ARR"].includes(parts[0]) ||
+          (parts[0] === "ACK" && parts[1] === "INIT")
+        )
           positionConnue = true;
 
         // ITIN 12 1 6 5  -> point de départ puis nœuds, surligne le chemin
@@ -682,7 +692,14 @@
         // ERR ... -> bandeau rouge ; les erreurs de pivot / sortie arrêtent la navigation
         if (parts[0] === "ERR") {
           if (direct) toast(m);
-          const refusSimple = ["VMAX", "INIT", "GO", "ORDRE", "DESTINATION", "CHEMIN"];
+          const refusSimple = [
+            "VMAX",
+            "INIT",
+            "GO",
+            "ORDRE",
+            "DESTINATION",
+            "CHEMIN",
+          ];
           if (!refusSimple.includes(parts[1])) {
             enNavigation = false;
             enErreur = true;

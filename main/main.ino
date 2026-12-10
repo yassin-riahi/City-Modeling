@@ -79,9 +79,9 @@ const unsigned long DUREE_MARGE_RECUL = DISTANCE_MARGE_RECUL_MM * 1000 / VITESSE
 const unsigned long TIMEOUT_RECUL = 3 * DUREE_RECUL;  // branche gauche jamais repassée : abandon
 
 // ===================== Obstacle =====================
-const int SEUIL_ARRET = 20;              // cm
+const int SEUIL_ARRET = 40;              // cm
 const int SEUIL_REPART = 25;             // cm (hystérésis)
-const unsigned long PERIODE_SHARP = 50;  // ms
+const unsigned long PERIODE_SHARP = 20;  // ms
 const int NB_MESURES_POUR_ARRET = 4;     // 4 × 50 ms = 200 ms de confirmation
 
 // ===================== Signalisation =====================
