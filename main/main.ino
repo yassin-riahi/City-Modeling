@@ -125,25 +125,24 @@ const int GAUCHE = -1, TOUT_DROIT = 0, DROITE = 1, DEMI_TOUR = 2, AUCUNE_ACTION 
 const long COUT_NOEUD = 100;  // 1 noeud pèse plus que tous les virages possibles
 
 // ===================== Wi-Fi =====================
-#define ID_VOITURE 1 
+#define ID_VOITURE 1
 #define HAS_BUZZER true
 #define HAS_LEDS true
 
-const char *SSID_AP = "ACAR-Robot";
-const char *PASS_AP = "acarpass123";  // >= 8 caractères
-const char *IP_SERVEUR   = "192.168.137.1"; // IP FIXE du PC serveur
-const int   PORT_SERVEUR = 8000;
+const char *SSID_RESEAU = "MSI-YASSIN 5866";      // ← nom de TON hotspot Windows
+const char *PASS_RESEAU = "7Zp05\96";  // ← mot de passe de TON hotspot Windows
+const char *IP_SERVEUR  = "192.168.137.1"; // IP du PC sur le hotspot (vérifier avec ipconfig)
+const int   PORT_SERVEUR = 8000;           // port où écoute server.py
 
 WiFiClient pc;                 // connexion SORTANTE vers le PC
 String tamponReception = "";
 
 void gererConnexion() {
   // 1) Reconnexion automatique au réseau et au PC
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.begin(SSID_RESEAU, PASS_RESEAU);
+if (WiFi.status() != WL_CONNECTED) {
+    WiFi.begin(SSID_RESEAU, PASS_RESEAU);   // se connecte au hotspot Windows
     delay(2000);
-    return;   // on réessaiera au prochain tour de loop()
-  }
+    return;
 
   if (!pc || !pc.connected()) {
     pc.stop();
@@ -170,6 +169,7 @@ void gererConnexion() {
   }
 }
 
+}
 
 // Heartbeat / reconnexion
 const unsigned long PERIODE_HEARTBEAT = 2000;  // envoi périodique de l'état
@@ -178,9 +178,6 @@ unsigned long dernierEssaiCo = 0;
 const unsigned long INTERVALLE_RECONNEXION = 3000;
 
 
-// WiFiServer serveur(80);
-// WiFiClient pc;
-// String tamponReception = "";
 
 // ===================== État =====================
 // Position
@@ -479,12 +476,7 @@ bool calculerItineraire(int destination) {
 }
 
 // ===================== Wi-Fi : envoi =====================
-void envoyer(const String &msg) {
-  if (pc && pc.connected()) {
-    pc.println(msg);
-    pc.flush();
-  }
-}
+
 
 void envoyerPosition() {
   if (surArete) envoyer("POS " + String(noeudOrigine) + " " + String(noeudCible));
@@ -986,27 +978,26 @@ void traiterLigne(String ligne) {
   }
 }
 
+// Reconnexion TCP au PC + lecture des ordres (non bloquant)
 void gererWifi() {
-  if (!pc || !pc.connected()) {
-    WiFiClient nouveau = serveur.available();
-    if (nouveau) {
-      pc = nouveau;
-      envoyerPosition();                      // le PC connaît tout de suite la position...
-      envoyer("VMAX " + String(vitesseMax));  // ... et la vitesse max en cours
+  // (re)connexion TCP au PC si le Wi-Fi est bon mais que la connexion est coupée
+  if (WiFi.status() == WL_CONNECTED && !pc.connected()) {
+    if (pc.connect(IP_SERVEUR, PORT_SERVEUR)) {
+      envoyer("HELLO " + String(ID_VOITURE));
     }
+    return;
   }
-  if (!pc || !pc.connected()) return;
+  if (!pc.connected()) return;
 
+  // lecture des lignes reçues (une ligne = un ordre)
   while (pc.available() > 0) {
     char c = pc.read();
     if (c == '\n') {
-      // Tampon vidé AVANT traitement : un GO lance une manœuvre qui relit le Wi-Fi (gererInterruptions)
-      String ligne = tamponReception;
+      traiterLigne(tamponReception);
       tamponReception = "";
-      traiterLigne(ligne);
     } else if (c != '\r') {
       tamponReception += c;
-      if (tamponReception.length() > 32) tamponReception = "";
+      if (tamponReception.length() > 64) tamponReception = "";
     }
   }
 }
@@ -1059,8 +1050,7 @@ void loop() {
     // reconnexion auto au hotspot si on le perd
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.disconnect();
-    WiFi.begin(SSID_RESEAU, PASS_RESEAU);
-  }
+    WiFi.begin(SSID_RESEAU, PASS_RESEAU);  }
 
   gererConnexion();
   gererObstacle();

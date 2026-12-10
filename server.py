@@ -178,4 +178,4 @@ if __name__ == '__main__':
     t = threading.Thread(target=connect_robot, daemon=True)
     t.start()
     # host=0.0.0.0 pour y accéder depuis le téléphone aussi
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False)
+    socketio.run(app, host='0.0.0.0', port=8000, debug=False)
