@@ -102,7 +102,7 @@ const int GAUCHE = -1, TOUT_DROIT = 0, DROITE = 1, DEMI_TOUR = 2, AUCUNE_ACTION 
 const long COUT_NOEUD = 100;
 
 // ===================== Wi-Fi =====================
-#define ID_VOITURE 1
+#define ID_VOITURE 4
 #define HAS_BUZZER true
 #define HAS_LEDS true
 

@@ -2,7 +2,7 @@
 <html lang="fr">
   <head>
     <meta charset="utf-8" />
-    <title>ACAR – Flotte de robots</title>
+    <title>ACAR — Flotte</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script src="/static/socket.io.min.js"></script>
     <style>
@@ -10,175 +10,352 @@
         color-scheme: dark;
       }
       body {
-        font-family:
-          Segoe UI,
-          sans-serif;
-        background: #111;
-        color: #eee;
         margin: 0;
-        padding: 24px;
+        font-family: Arial, sans-serif;
+        background: #0d1b2a;
+        color: #e0e6ed;
+        display: flex;
       }
-      h1 {
-        margin: 0 0 18px;
+      #gauche {
+        width: 65vw;
+        height: 100vh;
       }
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-        gap: 16px;
+      #droite {
+        width: 35vw;
+        height: 100vh;
+        overflow-y: auto;
+        padding: 16px;
+        box-sizing: border-box;
+      }
+      svg {
+        width: 100%;
+        height: 100%;
+      }
+      .edge {
+        stroke: #3b5a78;
+        stroke-width: 3;
+      }
+      .node circle {
+        fill: #1f3b52;
+        stroke: #4b7da8;
+        stroke-width: 2;
+        cursor: pointer;
+      }
+      .node circle:hover {
+        fill: #3a6d92;
+      }
+      .node text {
+        fill: #cfe3f5;
+        font-size: 15px;
+        text-anchor: middle;
+        dominant-baseline: middle;
+        pointer-events: none;
       }
       .robot {
-        background: #1c1c1e;
-        border: 1px solid #333;
-        border-radius: 12px;
-        padding: 18px;
+        border: 1px solid #2c4a66;
+        border-radius: 10px;
+        margin-bottom: 12px;
+        padding: 10px;
+        background: #122538;
       }
       .robot.offline {
-        opacity: 0.4;
+        opacity: 0.35;
       }
-      .robot h2 {
-        margin: 0 0 12px;
-        font-size: 20px;
+      .robot.selected {
+        outline: 2px solid #ffb703;
+      }
+      .entete {
         display: flex;
         align-items: center;
-      }
-      .dot {
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        display: inline-block;
-        margin-right: 10px;
-      }
-      .dot.online {
-        background: #2ecc71;
-        box-shadow: 0 0 8px #2ecc71;
-      }
-      .dot.offline {
-        background: #e74c3c;
-      }
-      .field {
-        font-size: 14px;
-        color: #aaa;
-        margin: 7px 0;
-      }
-      .field b {
-        color: #eee;
+        gap: 10px;
+        cursor: pointer;
       }
       .badge {
-        margin-left: auto;
-        padding: 3px 10px;
-        border-radius: 20px;
+        padding: 2px 10px;
+        border-radius: 12px;
         font-size: 12px;
-        font-weight: bold;
-        color: #fff;
       }
-      .badge.enligne {
-        background: #2ecc71;
+      .badge.online {
+        background: #1f7a3d;
       }
-      .badge.horsligne {
-        background: #e74c3c;
+      .badge.busy {
+        background: #b4600c;
       }
-      .badge.route {
-        background: #3498db;
-      }
-      .badge.pause {
-        background: #f39c12;
-      }
-      .badge.arret {
+      .badge.offline {
         background: #555;
       }
-      .erreur {
-        background: #3a1111;
-        border: 1px solid #e74c3c;
-        color: #ff8a8a;
-        border-radius: 6px;
-        padding: 8px 10px;
-        font-size: 13px;
-        margin-top: 8px;
-        display: none;
+      .badge.erreur {
+        background: #a53131;
       }
-      .itin {
-        font-family: monospace;
-        color: #9ff;
+      .nom {
+        font-weight: bold;
+        font-size: 17px;
+      }
+      .ligne {
+        font-size: 13px;
+        color: #a9c1d6;
+        margin-top: 4px;
+      }
+      .erreurs {
+        color: #ff9a9a;
+        font-size: 13px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      button {
+        background: #1f5f8e;
+        border: 0;
+        color: white;
+        padding: 6px 12px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      button.stop {
+        background: #a53131;
+      }
+      button.resume {
+        background: #1f7a3d;
+      }
+      .detail {
+        display: none;
+        margin-top: 10px;
+        border-top: 1px solid #2c4a66;
+        padding-top: 10px;
+      }
+      .detail.ouvert {
+        display: block;
+      }
+      input,
+      select {
+        background: #0d1b2a;
+        color: #e0e6ed;
+        border: 1px solid #3b5a78;
+        padding: 5px;
+        border-radius: 5px;
+      }
+      .champ {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        margin-top: 8px;
+        font-size: 13px;
+      }
+      .histo {
+        margin-top: 10px;
+        font-size: 12px;
+        max-height: 220px;
+        overflow-y: auto;
+        background: #0a1622;
+        padding: 8px;
+        border-radius: 6px;
+        color: #b7cbda;
+      }
+      .histo {
+        color: #b7cbda;
       }
     </style>
   </head>
   <body>
-    <h1>🚗 ACAR – Flotte de robots</h1>
-    <div class="grid" id="robots"></div>
+    <div id="gauche">
+      <svg
+        id="carte"
+        viewBox="0 0 920 620"
+        preserveAspectRatio="xMidYMid meet"
+      ></svg>
+    </div>
+    <div id="droite">
+      <h2>Flotte ACAR</h2>
+      <div id="robots"></div>
+    </div>
 
     <script>
       const socket = io();
-      const NB = 4;
+      let GRAPHE = null;
+      let ETAT = {};
+      let robotSelectionne = null; // id du robot actuellement sélectionné
 
-      const etat = {};
-      for (let i = 1; i <= NB; i++) {
-        etat[i] = {
-          online: false,
-          position: null,
-          destination: null,
-          itineraire: [],
-          en_route: false,
-          en_pause: false,
-          erreur: null,
-        };
+      // ---------- coordonnées SVG ----------
+      function px(n) {
+        const x = GRAPHE.nodesById[n].x,
+          y = GRAPHE.nodesById[n].y;
+        return { x: 70 + x * 110, y: 560 - y * 110 }; // y inversé (haut = grand)
       }
 
-      // Applique un état reçu à un robot
-      function appliquer(id, e) {
-        const r = etat[id];
-        if (!r) return;
-        Object.assign(r, e);
+      // ---------- dessin du circuit ----------
+      function dessinerCircuit() {
+        const svg = document.getElementById("carte");
+        let html = "";
+        GRAPHE.edges.forEach(([a, b]) => {
+          const p1 = px(a),
+            p2 = px(b);
+          if (!p1 || !p2) return;
+          html += `<line class="edge" x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}"/>`;
+        });
+        GRAPHE.nodes.forEach((n) => {
+          const p = px(n.id);
+          if (!p) return;
+          html += `<g class="node" data-id="${n.id}" onclick="cliquerNoeud(${n.id})">
+                   <circle cx="${p.x}" cy="${p.y}" r="15"/>
+                   <text x="${p.x}" y="${p.y}">${n.id}</text>
+                 </g>`;
+        });
+        // robots dessinés par-dessus
+        for (const id in ETAT) {
+          const r = ETAT[id];
+          if (!r.online || !r.pose) continue;
+          let p;
+          if (r.pose.type === "node") {
+            p = px(r.pose.n);
+          } else {
+            const p1 = px(r.pose.a),
+              p2 = px(r.pose.b);
+            if (!p1 || !p2) continue;
+            p = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+          }
+          const couleurs = {
+            1: "#ff595e",
+            2: "#8ac926",
+            3: "#1982c4",
+            4: "#ffca3a",
+          };
+          html += `<circle cx="${p.x}" cy="${p.y}" r="9" fill="${couleurs[id]}" stroke="#fff" stroke-width="2" onclick="selectionner(${id})"/>`;
+          html += `<text x="${p.x}" y="${p.y - 16}" fill="${couleurs[id]}" font-size="13" text-anchor="middle">R${id}</text>`;
+        }
+        svg.innerHTML = html;
+      }
+
+      function cliquerNoeud(id) {
+        if (!robotSelectionne) {
+          alert("Sélectionne d'abord un robot (clique sur sa carte à droite).");
+          return;
+        }
+        socket.emit("go", { id: robotSelectionne, dest: id });
+      }
+
+      function selectionner(id) {
+        robotSelectionne = id;
         afficher();
       }
 
-      // État complet envoyé à l'ouverture de la page
-      socket.on("snapshot", (snap) => {
-        for (const id in snap) appliquer(Number(id), snap[id]);
-      });
-
-      // Mise à jour d'un robot en temps réel
-      socket.on("etat_robot", (d) => {
-        if (d && d.id) appliquer(d.id, d);
-      });
-
-      function badge(r) {
-        if (!r.online) return ["horsligne", "Éteint / déconnecté"];
-        if (r.en_pause) return ["pause", "En pause"];
-        if (r.en_route) return ["route", "En route"];
-        return ["arret", "Arrêté"];
+      // ---------- cartes robots ----------
+      function optionsNoeuds() {
+        return GRAPHE.nodes
+          .map((n) => `<option value="${n.id}">Nœud ${n.id}</option>`)
+          .join("");
       }
 
       function afficher() {
         const conteneur = document.getElementById("robots");
         conteneur.innerHTML = "";
-        for (let id = 1; id <= NB; id++) {
-          const r = etat[id];
-          const [cls, txt] = badge(r);
 
-          const pos = r.position || "—";
-          const dest = r.destination ? "nœud " + r.destination : "—";
-          const itin = r.itineraire.length ? r.itineraire.join(" → ") : "—";
-          const err = r.erreur || "";
+        for (let id = 1; id <= 4; id++) {
+          const r = ETAT[id];
+          if (!r || !r.online) continue; // point 4 : masquer les hors-ligne
 
-          const carte = document.createElement("div");
-          carte.className = "robot" + (r.online ? "" : " offline");
-          carte.innerHTML = `
-            <h2>
-              <span class="dot ${r.online ? "online" : "offline"}"></span>
-              Robot ${id}
-              <span class="badge ${cls}">${txt}</span>
-            </h2>
-            <div class="field">Connexion PC : <b>${r.online ? "connecté" : "non connecté"}</b></div>
-            <div class="field">Position : <b>${pos}</b></div>
-            <div class="field">Destination : <b>${dest}</b></div>
-            <div class="field">Itinéraire : <div class="itin">${itin}</div></div>
-            <div class="erreur" style="display:${err ? "block" : "none"}">⚠️ ${err}</div>
-          `;
-          conteneur.appendChild(carte);
+          const etatCls = r.itineraire.length
+            ? "busy"
+            : r.erreurs.length
+              ? "erreur"
+              : "online";
+          const badge = r.itineraire.length
+            ? "En mission"
+            : r.erreurs.length
+              ? "Erreur"
+              : "En ligne";
+          const poseTxt = r.pose
+            ? r.pose.type === "node"
+              ? `Au nœud ${r.pose.n}`
+              : `Sur ${r.pose.a} → ${r.pose.b}`
+            : "—";
+
+          const div = document.createElement("div");
+          div.className =
+            "robot" + (id === robotSelectionne ? " selected" : "");
+          div.innerHTML = `
+          <div class="entete" onclick="selectionner(${id})">
+            <span class="nom">Robot ${id}</span>
+            <span class="badge ${etatCls}">${badge}</span>
+          </div>
+          <div class="ligne">${poseTxt}</div>
+          <div class="ligne">Itinéraire : ${r.itineraire.length ? r.itineraire.join(" → ") : "—"}</div>
+          <div class="erreurs">${r.erreurs.map((e) => "⚠ " + e).join("<br>")}</div>
+          <div class="actions">
+            <button class="stop" onclick="socket.emit('stop', {id:${id}})">STOP</button>
+            <button class="resume" onclick="socket.emit('resume', {id:${id}})">RESUME</button>
+            <button onclick="basculerDetail(${id})">▼ Avancé</button>
+          </div>
+          <div class="detail" id="detail-${id}">
+            <div class="champ">
+              Destination :
+              <select id="dest-${id}">${optionsNoeuds()}</select>
+              <button onclick="socket.emit('go', {id:${id}, dest:+document.getElementById('dest-${id}').value})">GO</button>
+            </div>
+            <div class="champ">
+              INIT (arête départ) :
+              <input id="init-a-${id}" size="3" placeholder="a" /> <span>→</span>
+              <input id="init-b-${id}" size="3" placeholder="b" />
+              <button onclick="socket.emit('init', {id:${id}, a:+document.getElementById('init-a-${id}').value, b:+document.getElementById('init-b-${id}').value})">OK</button>
+            </div>
+            <div class="champ">
+              Vitesse max :
+              <input id="vmax-${id}" type="range" min="20" max="80" value="40" oninput="document.getElementById('vmax-val-${id}').textContent=this.value" />
+              <span id="vmax-val-${id}">40</span>
+              <button onclick="socket.emit('vmax', {id:${id}, vitesse:+document.getElementById('vmax-${id}').value})">OK</button>
+            </div>
+            <div class="histo" id="histo-${id}">Chargement de l'historique…</div>
+          </div>`;
+          conteneur.appendChild(div);
+
+          // chargement du log une seule fois à l'ouverture du détail
+          (function (rid) {
+            const histo = document.getElementById(`histo-${rid}`);
+            fetch(`/log/${rid}`)
+              .then((r) => r.text())
+              .then((html) => {
+                histo.innerHTML = html || "Aucune entrée";
+              });
+          })(id);
         }
       }
 
-      afficher();
+      function basculerDetail(id) {
+        const d = document.getElementById("detail-" + id);
+        d.classList.toggle("ouvert");
+      }
+
+      // ---------- réception Socket.IO ----------
+      socket.on("snapshot", (s) => {
+        ETAT = s;
+        dessinerCircuit();
+        afficher();
+        if (!robotSelectionne) {
+          for (let id = 1; id <= 4; id++)
+            if (ETAT[id] && ETAT[id].online) {
+              robotSelectionne = id;
+              break;
+            }
+          afficher();
+        }
+      });
+
+      socket.on("etat_robot", (r) => {
+        ETAT[r.id] = Object.assign({}, ETAT[r.id], r);
+        dessinerCircuit();
+        afficher();
+      });
+
+      // ---------- chargement initial ----------
+      fetch("/graph")
+        .then((r) => r.json())
+        .then((g) => {
+          GRAPHE = g;
+          GRAPHE.nodesById = {};
+          g.nodes.forEach((n) => (GRAPHE.nodesById[n.id] = n));
+          dessinerCircuit();
+        });
     </script>
   </body>
 </html>

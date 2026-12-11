@@ -1,167 +1,299 @@
 # ============================================================
-#  ACAR – PC serveur (flotte de 4 robots, les robots se connectent au PC)
-#  - port TCP 8000 : les robots s'y connectent et envoient "ID CMD ..."
-#  - port HTTP 5000 : page web + SocketIO pour le navigateur
+#  ACAR — PC maître (flotte de 4 robots, les robots se connectent au PC)
+#  * port TCP 8000 : les robots s'y connectent (client)
+#  * port HTTP 5000 : page web + Socket.IO pour le navigateur
+#
+#  Sens des messages :
+#    robot -> PC : "<ID> <message>"   (l'ID d'abord)
+#    PC -> robot : "<message>"        (sans ID, connexion dédiée)
+#    Commandes reconnues par le robot : GO n, INIT a b, VMAX n, STOP, RESUME
 # ============================================================
+import os
 import socket
 import threading
-import time
+from datetime import datetime
+
 from flask import Flask, render_template, jsonify
 from flask_socketio import SocketIO
 
 NB_ROBOTS = 4
-PORT_TCP_ROBOTS = 8000     # <-- les robots doivent se connecter sur CE port
+PORT_TCP_ROBOTS = 8000
+LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(LOG_DIR, exist_ok=True)
+
+# ------------------------------------------------------------------
+# Graphe réel du circuit (identique à main.ino : COORD_X / COORD_Y / VOISINS)
+# Noeud 0 existe dans les tableaux mais est inutilisable (estNoeud() l'exclut).
+# ------------------------------------------------------------------
+NOEUDS = {
+    1: (2, 4), 2: (0, 4), 3: (0, 2), 4: (0, 0), 5: (2, 0), 6: (2, 2),
+    7: (5, 0), 8: (5, 2), 9: (7, 0), 10: (7, 2), 11: (7, 4), 12: (5, 4),
+}
+
+ARETES = [
+    (1, 2), (1, 6), (1, 12),
+    (2, 3),
+    (3, 4), (3, 6),
+    (4, 5),
+    (5, 6), (5, 7),
+    (6, 8),
+    (7, 8), (7, 9),
+    (8, 10), (8, 12),
+    (9, 10),
+    (10, 11),
+    (11, 12),
+]
 
 app = Flask(__name__)
-socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*")
+socketio = SocketIO(app, async_mode="threading")
 
-# ------------------------- État partagé -------------------------
-def nouveau_robot():
-    return {
+# ------------------------------------------------------------------
+# État de la flotte
+# ------------------------------------------------------------------
+robots = {}
+for i in range(1, NB_ROBOTS + 1):
+    robots[i] = {
+        "socket": None,
         "online": False,
-        "position": None,       # ex : "arête 3 → 5" ou "nœud 5"
-        "destination": None,    # nœud cible
-        "itineraire": [],       # liste des nœuds
-        "en_route": False,
-        "en_pause": False,
-        "erreur": None,
+        "pose": None,          # {"type":"edge","a":..,"b":..} ou {"type":"node","n":..}
+        "itineraire": [],
+        "erreurs": [],
+        "session": 0,
     }
 
-etat = {i: nouveau_robot() for i in range(1, NB_ROBOTS + 1)}
 verrou = threading.Lock()
 
 
-# ------------------------- Diffusion d'un robot -------------------------
-def diffuser(rid):
-    """Envoie l'état (copié) d'un robot au navigateur."""
-    with verrou:
-        copie = dict(etat[rid])
-    socketio.emit("etat_robot", {"id": rid, **copie})
+def horodatage():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-# ------------------------- Ligne reçue d'un robot -------------------------
-def traiter_ligne(ligne):
-    morceaux = ligne.strip().split()
-    if not morceaux:
-        return None
+def log_robot(rid, texte):
+    with open(os.path.join(LOG_DIR, f"robot_{rid}.log"), "a", encoding="utf-8") as f:
+        f.write(f"[{horodatage()}] {texte}\n")
+
+
+def separateur_session(rid):
+    with open(os.path.join(LOG_DIR, f"robot_{rid}.log"), "a", encoding="utf-8") as f:
+        f.write("\n" + "=" * 70 + "\n")
+        f.write(f"  FIN DE SESSION / DECONNEXION\n")
+        f.write("=" * 70 + "\n\n")
+
+
+def publier(rid):
+    r = robots[rid]
+    socketio.emit("etat_robot", {
+        "id": rid,
+        "online": r["online"],
+        "pose": r["pose"],
+        "itineraire": r["itineraire"],
+        "erreurs": r["erreurs"],
+    })
+
+
+# ------------------------------------------------------------------
+# Envoi d'un ordre au robot (SANS préfixe d'ID : connexion dédiée)
+# ------------------------------------------------------------------
+def envoyer_au_robot(rid, message):
+    r = robots[rid]
+    if not r["socket"]:
+        return False
     try:
-        rid = int(morceaux[0])
-    except ValueError:
-        return None
-    if rid not in etat:
-        return None
-
-    cmd = morceaux[1].upper() if len(morceaux) > 1 else ""
-    args = morceaux[2:]
-
-    with verrou:
-        e = etat[rid]
-        e["online"] = True
-        e["erreur"] = None if cmd != "ERR" else e["erreur"]
-
-        if cmd == "HELLO":
-            pass  # met simplement le robot "en ligne"
-        elif cmd == "POS":                       # POS <a> <b>
-            e["position"] = f"arête {args[0]} → {args[1]}" if len(args) >= 2 else "?"
-            e["en_route"] = True
-        elif cmd == "ARR":                       # ARR <n>
-            e["position"] = f"nœud {args[0]}" if args else "?"
-            e["en_route"] = False
-            e["en_pause"] = False
-        elif cmd == "ITIN":                      # ITIN <dep> <n1> ... <dest>
-            e["itineraire"] = args
-            e["destination"] = args[-1] if args else None
-            e["en_route"] = True
-        elif cmd == "ACK":
-            sub = args[0].upper() if args else ""
-            if sub == "GO":
-                if len(args) > 1:
-                    e["destination"] = args[1]
-                e["en_route"] = True
-                e["en_pause"] = False
-            elif sub == "STOP":
-                e["en_pause"] = True
-            elif sub == "RESUME":
-                e["en_pause"] = False
-                e["en_route"] = True
-        elif cmd == "ERR":                       # ERR <raison...>
-            e["erreur"] = " ".join(args)
-            e["en_route"] = False
-
-    diffuser(rid)
-    return rid
+        r["socket"].sendall((message + "\n").encode())
+        if message.startswith("GO") or message in ("STOP", "RESUME", "INIT", "VMAX"):
+            log_robot(rid, f"ORDRE -> {message}")
+        return True
+    except OSError:
+        return False
 
 
-# ------------------------- Connexion d'un robot -------------------------
-def gerer_robot(conn, adresse):
-    conn.settimeout(5.0)
-    tampon = ""
+# ------------------------------------------------------------------
+# Réception TCP d'un robot
+# ------------------------------------------------------------------
+def traiter_message(rid, message):
+    r = robots[rid]
+
+    if message.startswith("POS"):
+        parties = message.split()
+        if len(parties) >= 3:
+            a, b = int(parties[1]), int(parties[2])
+            r["pose"] = {"type": "edge", "a": a, "b": b}
+            log_robot(rid, f"POSITION {a} -> {b}")
+
+    elif message.startswith("ARR"):
+        parties = message.split()
+        if len(parties) >= 2:
+            n = int(parties[1])
+            r["pose"] = {"type": "node", "n": n}
+            r["itineraire"] = []
+            log_robot(rid, f"ARRIVE AU NOEUD {n}")
+
+    elif message.startswith("ITIN"):
+        parties = message.split()[1:]
+        r["itineraire"] = [int(x) for x in parties]
+        log_robot(rid, f"ITINERAIRE {r['itineraire']}")
+
+    elif message.startswith("DIRS"):
+        r["dirs"] = message[5:].strip().split()
+
+    elif message.startswith("ACK"):
+        log_robot(rid, f"ACK {message[4:]}")
+
+    elif message.startswith("ERR"):
+        r["erreurs"].append(message)
+        log_robot(rid, f"ERREUR {message[4:]}")
+
+    else:
+        log_robot(rid, f"MSG {message}")
+
+    publier(rid)
+
+
+def gerer_client(connexion, adresse):
+    tampon = b""
     rid = None
+    try:
+        while True:
+            donnees = connexion.recv(1024)
+            if not donnees:
+                break
+            tampon += donnees
+            while b"\n" in tampon:
+                ligne, tampon = tampon.split(b"\n", 1)
+                texte = ligne.decode("utf-8", errors="replace").strip()
+                if not texte:
+                    continue
+
+                parties = texte.split(" ", 1)
+                try:
+                    rid_lu = int(parties[0])
+                except ValueError:
+                    rid_lu = None
+                message = parties[1] if len(parties) > 1 else ""
+
+                if rid_lu not in robots:
+                    continue
+
+                if message == "HELLO":
+                    rid = rid_lu
+                    with verrou:
+                        robots[rid]["socket"] = connexion
+                        robots[rid]["online"] = True
+                        robots[rid]["session"] += 1
+                        robots[rid]["itineraire"] = []
+                        robots[rid]["erreurs"] = []
+                        session = robots[rid]["session"]
+                    with open(os.path.join(LOG_DIR, f"robot_{rid}.log"), "a", encoding="utf-8") as f:
+                        f.write("=" * 70 + "\n")
+                        f.write(f"  SESSION N°{session} — CONNEXION depuis {adresse[0]}\n")
+                        f.write("=" * 70 + "\n")
+                    log_robot(rid, f"CONNEXION (session n°{session})")
+                    publier(rid)
+                else:
+                    traiter_message(rid_lu, message)
+    finally:
+        if rid is not None:
+            separateur_session(rid)
+            with verrou:
+                robots[rid]["socket"] = None
+                robots[rid]["online"] = False
+            log_robot(rid, "DECONNEXION")
+            publier(rid)
+        connexion.close()
+
+
+def demarrer_tcp():
+    serveur = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    serveur.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    serveur.bind(("0.0.0.0", PORT_TCP_ROBOTS))
+    serveur.listen(5)
+    print(f"[TCP] robots : écoute sur 0.0.0.0:{PORT_TCP_ROBOTS}")
     while True:
-        try:
-            donnees = conn.recv(1024)
-        except socket.timeout:
-            continue
-        except OSError:
-            break
-        if not donnees:            # socket fermée : robot éteint / déconnecté
-            break
-        tampon += donnees.decode("utf-8", errors="ignore")
-        while "\n" in tampon:
-            ligne, tampon = tampon.split("\n", 1)
-            r = traiter_ligne(ligne)
-            if r is not None:
-                rid = r
-
-    # À la fermeture de la connexion, on marque le robot hors ligne
-    if rid is not None:
-        with verrou:
-            etat[rid]["online"] = False
-            etat[rid]["en_route"] = False
-        print(f"[TCP] robot {rid} déconnecté ({adresse[0]})")
-        socketio.emit("etat_robot", {"id": rid, **etat[rid]})
-    conn.close()
+        connexion, adresse = serveur.accept()
+        threading.Thread(target=gerer_client, args=(connexion, adresse), daemon=True).start()
 
 
-# ------------------------- Serveur TCP (les robots SE connectent ici) -------------------------
-def serveur_tcp_robots():
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", PORT_TCP_ROBOTS))
-    srv.listen(NB_ROBOTS)
-    print(f"[TCP] en écoute sur 0.0.0.0:{PORT_TCP_ROBOTS} — attends les robots...")
-    while True:
-        conn, adresse = srv.accept()
-        print(f"[TCP] robot connecté depuis {adresse[0]}:{adresse[1]}")
-        threading.Thread(target=gerer_robot, args=(conn, adresse), daemon=True).start()
-
-
-# ------------------------- Synchronisation à l'ouverture de la page -------------------------
-@socketio.on("connect")
-def on_connect():
-    with verrou:
-        snapshot = {rid: dict(e) for rid, e in etat.items()}
-    socketio.emit("snapshot", snapshot)
-
-
-# ------------------------- Routes web -------------------------
+# ------------------------------------------------------------------
+# Routes HTTP + Socket.IO (page web)
+# ------------------------------------------------------------------
 @app.route("/")
 def index():
-    return render_template("index.html")
-
-@app.route("/flotte")
-def flotte():
     return render_template("flotte.html")
 
-@app.route("/etat")
-def etat_json():
-    with verrou:
-        copie = {rid: dict(e) for rid, e in etat.items()}
-    return jsonify(copie)
+
+@app.route("/graph")
+def graph_json():
+    return jsonify(graphe())
+def graphe():
+    coord = {
+        1: (2, 4), 2: (0, 4), 3: (0, 2), 4: (0, 0), 5: (2, 0), 6: (2, 2),
+        7: (5, 0), 8: (5, 2), 9: (7, 0), 10: (7, 2), 11: (7, 4), 12: (5, 4),
+    }
+    voisins = {
+        1: [2, 6, 12], 2: [1, 3], 3: [2, 4, 6], 4: [3, 5], 5: [4, 6, 7],
+        6: [1, 3, 5, 8], 7: [5, 8, 9], 8: [6, 7, 10, 12], 9: [7, 10],
+        10: [8, 9, 11], 11: [10, 12], 12: [1, 8, 11],
+    }
+    nodes = [{"id": i, "x": coord[i][0], "y": coord[i][1]} for i in sorted(coord)]
+    edges = []
+    for a in sorted(voisins):
+        for b in voisins[a]:
+            if b > a:
+                edges.append([a, b])
+    return {"nodes": nodes, "edges": edges, "start": [12, 1]}
 
 
-# ------------------------- Démarrage -------------------------
-threading.Thread(target=serveur_tcp_robots, daemon=True).start()
 
+@app.route("/log/<int:rid>")
+def log_endpoint(rid):
+    chemin = os.path.join(LOG_DIR, f"robot_{rid}.log")
+    if not os.path.exists(chemin):
+        return "Aucun log pour ce robot."
+    with open(chemin, encoding="utf-8", errors="replace") as f:
+        lignes = f.readlines()[-80:]
+    return "<br>".join(l.strip() for l in lignes)
+
+
+@socketio.on("connect")
+def on_connect():
+    etats = {}
+    for rid, r in robots.items():
+        etats[rid] = {
+            "id": rid,
+            "online": r["online"],
+            "pose": r["pose"],
+            "itineraire": r["itineraire"],
+            "erreurs": r["erreurs"],
+        }
+    socketio.emit("snapshot", etats)
+
+
+@socketio.on("go")
+def on_go(donnees):
+    envoyer_au_robot(int(donnees["id"]), f"GO {int(donnees['dest'])}")
+
+
+@socketio.on("stop")
+def on_stop(donnees):
+    envoyer_au_robot(int(donnees["id"]), "STOP")
+
+
+@socketio.on("resume")
+def on_resume(donnees):
+    envoyer_au_robot(int(donnees["id"]), "RESUME")
+
+
+@socketio.on("init")
+def on_init(donnees):
+    envoyer_au_robot(int(donnees["id"]), f"INIT {int(donnees['a'])} {int(donnees['b'])}")
+
+
+@socketio.on("vmax")
+def on_vmax(donnees):
+    envoyer_au_robot(int(donnees["id"]), f"VMAX {int(donnees['vitesse'])}")
+
+
+# ------------------------------------------------------------------
 if __name__ == "__main__":
-    socketio.run(app, host="0.0.0.0", port=5000, debug=False, allow_unsafe_werkzeug=True)
+    threading.Thread(target=demarrer_tcp, daemon=True).start()
+    socketio.run(app, host="0.0.0.0", port=5000, debug=False)
