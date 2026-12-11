@@ -1,181 +1,108 @@
 # ============================================================
-#  ACAR — Serveur web de contrôle (pont PC <-> Robot)
-#  Flask + SocketIO + connexion TCP vers le robot
-#  Dépendances :  pip install flask flask-socketio
+#  ACAR – PC serveur (flotte de 4 robots, les robots se connectent au PC)
+#  - port TCP 8000 : les robots s'y connectent et envoient "ID CMD ..."
+#  - port HTTP 5000 : page web + SocketIO pour le navigateur
 # ============================================================
 import socket
 import threading
 import time
 from flask import Flask, render_template, jsonify
-from flask_socketio import SocketIO, emit
+from flask_socketio import SocketIO
 
-# ------------------------- CONFIG ROBOT -------------------------
-ROBOT_IP   = "192.168.4.1"   # IP du robot en point d'accès
-ROBOT_PORT = 80              # port du WiFiServer dans main.ino
-
-# ------------------------- CIRCUIT ------------------------------
-# Mêmes données que COORD_X / COORD_Y / VOISINS dans main.ino
-COORD = {
-    1: (2, 4), 2: (0, 4), 3: (0, 2), 4: (0, 0), 5: (2, 0), 6: (2, 2),
-    7: (5, 0), 8: (5, 2), 9: (7, 0), 10: (7, 2), 11: (7, 4), 12: (5, 4),
-}
-VOISINS = {
-    1: [2, 6, 12], 2: [1, 3], 3: [2, 4, 6], 4: [3, 5], 5: [4, 6, 7], 6: [1, 3, 5, 8],
-    7: [5, 8, 9], 8: [6, 7, 10, 12], 9: [7, 10], 10: [8, 9, 11], 11: [10, 12], 12: [1, 8, 11],
-}
-# Point 0 : sur l'arête 12 -> 1 (position par défaut du robot)
-POSITION_DEPART = (12, 1)
-
-# Conversion en pixels pour la carte (x vers la droite, y vers le bas)
-ECHELLE, MARGE_X, MARGE_Y = 110, 100, 80
-Y_MAX = max(y for _, y in COORD.values())
-NOEUDS = {n: (MARGE_X + x * ECHELLE, MARGE_Y + (Y_MAX - y) * ECHELLE)
-          for n, (x, y) in COORD.items()}
-ARETES = sorted({tuple(sorted((a, b))) for a, voisins in VOISINS.items() for b in voisins})
-# ----------------------------------------------------------------
+NB_ROBOTS = 4
+PORT_TCP_ROBOTS = 8000     # <-- les robots doivent se connecter sur CE port
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'acar'
-socketio = SocketIO(app, cors_allowed_origins="*")
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*")
 
-sock = None          # socket TCP vers le robot
-sock_lock = threading.Lock()
+# ------------------------- État partagé -------------------------
+etat = {i: {"online": False, "derniere_activite": 0} for i in range(1, NB_ROBOTS + 1)}
+verrou = threading.Lock()
 
-# Dernier état connu du robot, renvoyé à chaque page qui s'ouvre (le robot n'envoie
-# sa position et sa vitesse qu'à la connexion TCP, puis seulement quand elles changent).
-etat = {}            # clé -> dernier message du robot (vmax, go, itin, dirs, position, pause)
-etat_lock = threading.Lock()
-ORDRE_ETAT = ['vmax', 'go', 'itin', 'dirs', 'position', 'pause']  # ordre de relecture par la page
-REFUS_SIMPLES = {'VMAX', 'INIT', 'GO', 'ORDRE', 'DESTINATION', 'CHEMIN'}  # ERR qui n'arrêtent pas la navigation
-
-
-def memoriser(msg):
-    """Met à jour l'état connu à partir d'un message du robot."""
-    p = msg.split()
-    if not p:
+# ------------------------- Ligne reçue d'un robot -------------------------
+def traiter_ligne(ligne):
+    ligne = ligne.strip()
+    if not ligne:
         return
-    with etat_lock:
-        if p[0] == 'POS':
-            etat['position'] = msg
-        elif p[0] == 'ARR':                       # arrivée : fin de navigation
-            etat['position'] = msg
-            etat.pop('go', None)
-        elif p[0] == 'VMAX':
-            etat['vmax'] = msg
-        elif p[0] == 'ITIN':
-            etat['itin'] = msg
-        elif p[0] == 'DIRS':
-            etat['dirs'] = msg
-        elif p[0] == 'ACK' and len(p) > 1:
-            if p[1] == 'GO':
-                etat['go'] = msg
-                etat.pop('pause', None)
-            elif p[1] == 'VMAX':
-                etat['vmax'] = msg
-            elif p[1] == 'INIT':
-                etat['position'] = msg
-            elif p[1] == 'STOP':
-                etat['pause'] = msg
-            elif p[1] == 'RESUME':
-                etat.pop('pause', None)
-        elif p[0] == 'ERR' and len(p) > 1 and p[1] not in REFUS_SIMPLES:
-            etat.pop('go', None)                  # pivot ou sortie ratés : navigation arrêtée
 
+    # Format attendu :  ID CMD arg1 arg2 ...
+    morceaux = ligne.split()
+    if len(morceaux) < 2:
+        return
 
-def etat_actuel():
-    with etat_lock:
-        return [etat[k] for k in ORDRE_ETAT if k in etat]
+    try:
+        rid = int(morceaux[0])
+    except ValueError:
+        return
 
+    if rid not in etat:
+        return
 
-# ---------------- Connexion TCP au robot ----------------
-def connect_robot():
-    global sock
+    with verrou:
+        etat[rid]["online"] = True
+        etat[rid]["derniere_activite"] = time.time()
+
+    # On relaie tel quel au navigateur (c'est lui qui interprète)
+    socketio.emit("message", {"ligne": ligne, "id": rid})
+
+# ------------------------- Connexion d'un robot -------------------------
+def gerer_robot(conn, adresse):
+    conn.settimeout(1.0)
+    tampon = ""
     while True:
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(5)
-            s.connect((ROBOT_IP, ROBOT_PORT))
-            with sock_lock:
-                sock = s
-            with etat_lock:
-                etat.clear()  # le robot a pu redémarrer : il renvoie aussitôt position et vitesse
-            print("[TCP] Connecté au robot")
-            socketio.emit('status', {'connected': True}, namespace='/')
-            # Boucle de lecture des réponses du robot
-            buf = b""
-            while True:
-                try:
-                    data = s.recv(1024)
-                    if not data:
-                        break
-                    buf += data
-                    while b'\n' in buf:
-                        line, buf = buf.split(b'\n', 1)
-                        msg = line.decode('utf-8', 'ignore').strip()
-                        if msg:
-                            print(f"[ROBOT] {msg}")
-                            memoriser(msg)
-                            socketio.emit('robot_msg', {'msg': msg}, namespace='/')
-                except socket.timeout:
-                    continue
-                except Exception:
-                    break
-        except Exception as e:
-            print(f"[TCP] connexion échouée ({e}), nouvel essai...")
-        with sock_lock:
-            sock = None
-        socketio.emit('status', {'connected': False}, namespace='/')
-        time.sleep(3)
+            donnees = conn.recv(1024)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        if not donnees:
+            break
+        tampon += donnees.decode("utf-8", errors="ignore")
+        while "\n" in tampon:
+            ligne, tampon = tampon.split("\n", 1)
+            traiter_ligne(ligne)
+    print(f"[TCP] robot déconnecté ({adresse[0]})")
+    conn.close()
 
+# ------------------------- Serveur TCP (les robots SE connectent ici) -------------------------
+def serveur_tcp_robots():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", PORT_TCP_ROBOTS))
+    srv.listen(NB_ROBOTS)
+    print(f"[TCP] en écoute sur 0.0.0.0:{PORT_TCP_ROBOTS} — attends les robots...")
+    while True:
+        conn, adresse = srv.accept()
+        print(f"[TCP] robot connecté depuis {adresse[0]}:{adresse[1]}")
+        threading.Thread(target=gerer_robot, args=(conn, adresse), daemon=True).start()
 
-def send_to_robot(cmd):
-    """Envoie une commande au robot (terminée par \\n)."""
-    with sock_lock:
-        if sock is None:
-            return False
-        try:
-            sock.sendall((cmd + "\n").encode())
-            return True
-        except Exception:
-            return False
+# ------------------------- Nettoyage robots hors ligne -------------------------
+def nettoyeur():
+    while True:
+        time.sleep(5)
+        maintenant = time.time()
+        with verrou:
+            for rid in etat:
+                e = etat[rid]
+                if e["online"] and maintenant - e["derniere_activite"] > 15:
+                    e["online"] = False
+                    socketio.emit("message", {"ligne": f"{rid} OFF", "id": rid})
 
-
-# ---------------- Routes web ----------------
-@app.route('/')
+# ------------------------- Routes web -------------------------
+@app.route("/")
 def index():
-    return render_template('index.html')
+    return render_template("index.html")
 
+@app.route("/etat")
+def etat_json():
+    with verrou:
+        copie = {rid: {"online": e["online"]} for rid, e in etat.items()}
+    return jsonify(copie)
 
-@app.route('/graph')
-def graph():
-    """Envoie le circuit (noeuds, arêtes, position de départ) au navigateur."""
-    nodes = [{'id': k, 'x': v[0], 'y': v[1]} for k, v in NOEUDS.items()]
-    return jsonify({'nodes': nodes, 'edges': ARETES, 'start': POSITION_DEPART})
+# ------------------------- Démarrage -------------------------
+threading.Thread(target=serveur_tcp_robots, daemon=True).start()
+threading.Thread(target=nettoyeur, daemon=True).start()
 
-
-# ---------------- Événements SocketIO ----------------
-@socketio.on('connect', namespace='/')
-def on_connect():
-    """Un navigateur ouvert après la connexion au robot reçoit tout de suite l'état actuel."""
-    with sock_lock:
-        connecte = sock is not None
-    emit('status', {'connected': connecte})
-    emit('etat', {'msgs': etat_actuel()})  # position, vitesse, itinéraire, navigation, pause
-
-
-@socketio.on('cmd', namespace='/')
-def on_cmd(data):
-    cmd = data.get('cmd', '').strip()
-    if not cmd:
-        return
-    if send_to_robot(cmd):
-        emit('log', {'dir': 'PC -> ROBOT', 'msg': cmd}, broadcast=True)
-    else:
-        emit('log', {'dir': 'ERREUR', 'msg': 'Robot non connecté'}, broadcast=True)
-
-
-if __name__ == '__main__':
-    t = threading.Thread(target=connect_robot, daemon=True)
-    t.start()
-    # host=0.0.0.0 pour y accéder depuis le téléphone aussi
-    socketio.run(app, host='0.0.0.0', port=8000, debug=False)
+if __name__ == "__main__":
+    socketio.run(app, host="0.0.0.0", port=5000, debug=False, allow_unsafe_werkzeug=True)
