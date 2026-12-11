@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>ACAR – Flotte de robots</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="/static/socket.io.min.js"></script>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        font-family:
+          Segoe UI,
+          sans-serif;
+        background: #111;
+        color: #eee;
+        margin: 0;
+        padding: 24px;
+      }
+      h1 {
+        margin: 0 0 18px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 16px;
+      }
+      .robot {
+        background: #1c1c1e;
+        border: 1px solid #333;
+        border-radius: 12px;
+        padding: 18px;
+      }
+      .robot.offline {
+        opacity: 0.4;
+      }
+      .robot h2 {
+        margin: 0 0 12px;
+        font-size: 20px;
+        display: flex;
+        align-items: center;
+      }
+      .dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        display: inline-block;
+        margin-right: 10px;
+      }
+      .dot.online {
+        background: #2ecc71;
+        box-shadow: 0 0 8px #2ecc71;
+      }
+      .dot.offline {
+        background: #e74c3c;
+      }
+      .field {
+        font-size: 14px;
+        color: #aaa;
+        margin: 7px 0;
+      }
+      .field b {
+        color: #eee;
+      }
+      .badge {
+        margin-left: auto;
+        padding: 3px 10px;
+        border-radius: 20px;
+        font-size: 12px;
+        font-weight: bold;
+        color: #fff;
+      }
+      .badge.enligne {
+        background: #2ecc71;
+      }
+      .badge.horsligne {
+        background: #e74c3c;
+      }
+      .badge.route {
+        background: #3498db;
+      }
+      .badge.pause {
+        background: #f39c12;
+      }
+      .badge.arret {
+        background: #555;
+      }
+      .erreur {
+        background: #3a1111;
+        border: 1px solid #e74c3c;
+        color: #ff8a8a;
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 13px;
+        margin-top: 8px;
+        display: none;
+      }
+      .itin {
+        font-family: monospace;
+        color: #9ff;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>🚗 ACAR – Flotte de robots</h1>
+    <div class="grid" id="robots"></div>
+
+    <script>
+      const socket = io();
+      const NB = 4;
+
+      const etat = {};
+      for (let i = 1; i <= NB; i++) {
+        etat[i] = {
+          online: false,
+          position: null,
+          destination: null,
+          itineraire: [],
+          en_route: false,
+          en_pause: false,
+          erreur: null,
+        };
+      }
+
+      // Applique un état reçu à un robot
+      function appliquer(id, e) {
+        const r = etat[id];
+        if (!r) return;
+        Object.assign(r, e);
+        afficher();
+      }
+
+      // État complet envoyé à l'ouverture de la page
+      socket.on("snapshot", (snap) => {
+        for (const id in snap) appliquer(Number(id), snap[id]);
+      });
+
+      // Mise à jour d'un robot en temps réel
+      socket.on("etat_robot", (d) => {
+        if (d && d.id) appliquer(d.id, d);
+      });
+
+      function badge(r) {
+        if (!r.online) return ["horsligne", "Éteint / déconnecté"];
+        if (r.en_pause) return ["pause", "En pause"];
+        if (r.en_route) return ["route", "En route"];
+        return ["arret", "Arrêté"];
+      }
+
+      function afficher() {
+        const conteneur = document.getElementById("robots");
+        conteneur.innerHTML = "";
+        for (let id = 1; id <= NB; id++) {
+          const r = etat[id];
+          const [cls, txt] = badge(r);
+
+          const pos = r.position || "—";
+          const dest = r.destination ? "nœud " + r.destination : "—";
+          const itin = r.itineraire.length ? r.itineraire.join(" → ") : "—";
+          const err = r.erreur || "";
+
+          const carte = document.createElement("div");
+          carte.className = "robot" + (r.online ? "" : " offline");
+          carte.innerHTML = `
+            <h2>
+              <span class="dot ${r.online ? "online" : "offline"}"></span>
+              Robot ${id}
+              <span class="badge ${cls}">${txt}</span>
+            </h2>
+            <div class="field">Connexion PC : <b>${r.online ? "connecté" : "non connecté"}</b></div>
+            <div class="field">Position : <b>${pos}</b></div>
+            <div class="field">Destination : <b>${dest}</b></div>
+            <div class="field">Itinéraire : <div class="itin">${itin}</div></div>
+            <div class="erreur" style="display:${err ? "block" : "none"}">⚠️ ${err}</div>
+          `;
+          conteneur.appendChild(carte);
+        }
+      }
+
+      afficher();
+    </script>
+  </body>
+</html>
