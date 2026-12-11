@@ -175,13 +175,17 @@
       const socket = io();
       let GRAPHE = null;
       let ETAT = {};
-      let robotSelectionne = null; // id du robot actuellement sélectionné
+      let robotSelectionne = null;
+
+      // --- État préservé à travers les reconstructions du DOM ---
+      const detailsOuverts = new Set(); // ids des panneaux « Avancé » ouverts
+      const valeursChamps = {}; // valeurs des champs saisies par l'utilisateur
 
       // ---------- coordonnées SVG ----------
       function px(n) {
         const x = GRAPHE.nodesById[n].x,
           y = GRAPHE.nodesById[n].y;
-        return { x: 70 + x * 110, y: 560 - y * 110 }; // y inversé (haut = grand)
+        return { x: 70 + x * 110, y: 560 - y * 110 };
       }
 
       // ---------- dessin du circuit ----------
@@ -198,22 +202,39 @@
           const p = px(n.id);
           if (!p) return;
           html += `<g class="node" data-id="${n.id}" onclick="cliquerNoeud(${n.id})">
-                   <circle cx="${p.x}" cy="${p.y}" r="15"/>
-                   <text x="${p.x}" y="${p.y}">${n.id}</text>
-                 </g>`;
+               <circle cx="${p.x}" cy="${p.y}" r="15"/>
+               <text x="${p.x}" y="${p.y}">${n.id}</text>
+             </g>`;
         });
-        // robots dessinés par-dessus
         for (const id in ETAT) {
           const r = ETAT[id];
           if (!r.online || !r.pose) continue;
           let p;
-          if (r.pose.type === "node") {
-            p = px(r.pose.n);
-          } else {
+          if (r.pose.type === "node") p = px(r.pose.n);
+          else {
             const p1 = px(r.pose.a),
               p2 = px(r.pose.b);
             if (!p1 || !p2) continue;
             p = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+          }
+          for (const id in ETAT) {
+            const r = ETAT[id];
+            if (!r.online || !r.itineraire || r.itineraire.length < 2) continue;
+            const couleurs = {
+              1: "#ff595e",
+              2: "#8ac926",
+              3: "#1982c4",
+              4: "#ffca3a",
+            };
+            for (let i = 0; i < r.itineraire.length - 1; i++) {
+              const a = r.itineraire[i],
+                b = r.itineraire[i + 1];
+              const p1 = px(a),
+                p2 = px(b);
+              if (!p1 || !p2) continue;
+              html += `<line class="edge" x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}"
+               stroke="${couleurs[id]}" stroke-width="6" stroke-opacity="0.7"/>`;
+            }
           }
           const couleurs = {
             1: "#ff595e",
@@ -229,7 +250,7 @@
 
       function cliquerNoeud(id) {
         if (!robotSelectionne) {
-          alert("Sélectionne d'abord un robot (clique sur sa carte à droite).");
+          alert("Sélectionne d'abord un robot.");
           return;
         }
         socket.emit("go", { id: robotSelectionne, dest: id });
@@ -240,20 +261,49 @@
         afficher();
       }
 
+      // ---------- sauvegarde / restauration des champs saisis ----------
+      function sauverChamps(id) {
+        valeursChamps[id] = {};
+        ["dest", "init-a", "init-b", "vmax"].forEach((k) => {
+          const el = document.getElementById(`${k}-${id}`);
+          if (el) valeursChamps[id][k] = el.value;
+        });
+      }
+
+      function restaurerChamps(id) {
+        const v = valeursChamps[id];
+        if (!v) return;
+        ["dest", "init-a", "init-b", "vmax"].forEach((k) => {
+          const el = document.getElementById(`${k}-${id}`);
+          if (el && v[k] !== undefined) el.value = v[k];
+        });
+        const val = document.getElementById(`vmax-val-${id}`);
+        if (val) val.textContent = v.vmax || "40";
+      }
+
       // ---------- cartes robots ----------
-      function optionsNoeuds() {
+      function optionsNoeuds(n) {
         return GRAPHE.nodes
-          .map((n) => `<option value="${n.id}">Nœud ${n.id}</option>`)
+          .map(
+            (x) =>
+              `<option value="${x.id}" ${x.id === n ? "selected" : ""}>Nœud ${x.id}</option>`,
+          )
           .join("");
       }
 
       function afficher() {
         const conteneur = document.getElementById("robots");
+
+        // 1) on mémorise l'état avant de tout détruire
+        for (let id = 1; id <= 4; id++) {
+          if (document.getElementById(`detail-${id}`)) sauverChamps(id);
+        }
+
         conteneur.innerHTML = "";
 
         for (let id = 1; id <= 4; id++) {
           const r = ETAT[id];
-          if (!r || !r.online) continue; // point 4 : masquer les hors-ligne
+          if (!r || !r.online) continue;
 
           const etatCls = r.itineraire.length
             ? "busy"
@@ -270,60 +320,78 @@
               ? `Au nœud ${r.pose.n}`
               : `Sur ${r.pose.a} → ${r.pose.b}`
             : "—";
+          const destsel =
+            valeursChamps[id] && valeursChamps[id].dest
+              ? parseInt(valeursChamps[id].dest, 10)
+              : null;
 
           const div = document.createElement("div");
           div.className =
             "robot" + (id === robotSelectionne ? " selected" : "");
           div.innerHTML = `
-          <div class="entete" onclick="selectionner(${id})">
-            <span class="nom">Robot ${id}</span>
-            <span class="badge ${etatCls}">${badge}</span>
+        <div class="entete" onclick="selectionner(${id})">
+          <span class="nom">Robot ${id}</span>
+          <span class="badge ${etatCls}">${badge}</span>
+        </div>
+        <div class="ligne">${poseTxt}</div>
+        <div class="ligne">Itinéraire : ${r.itineraire.length ? r.itineraire.join(" → ") : "—"}</div>
+        <div class="erreurs">${r.erreurs.map((e) => "⚠ " + e).join("<br>")}</div>
+        <div class="actions">
+          <button class="stop" onclick="socket.emit('stop', {id:${id}})">STOP</button>
+          <button class="resume" onclick="socket.emit('resume', {id:${id}})">RESUME</button>
+          <button onclick="basculerDetail(${id})">▼ Avancé</button>
+        </div>
+        <div class="detail" id="detail-${id}">
+          <div class="champ">
+            Destination :
+            <select id="dest-${id}" onchange="sauverChamps(${id})">${optionsNoeuds(destsel)}</select>
+            <button onclick="socket.emit('go', {id:${id}, dest:+document.getElementById('dest-${id}').value})">GO</button>
           </div>
-          <div class="ligne">${poseTxt}</div>
-          <div class="ligne">Itinéraire : ${r.itineraire.length ? r.itineraire.join(" → ") : "—"}</div>
-          <div class="erreurs">${r.erreurs.map((e) => "⚠ " + e).join("<br>")}</div>
-          <div class="actions">
-            <button class="stop" onclick="socket.emit('stop', {id:${id}})">STOP</button>
-            <button class="resume" onclick="socket.emit('resume', {id:${id}})">RESUME</button>
-            <button onclick="basculerDetail(${id})">▼ Avancé</button>
+          <div class="champ">
+            INIT (arête départ) :
+            <input id="init-a-${id}" size="3" placeholder="a" oninput="sauverChamps(${id})" /> <span>→</span>
+            <input id="init-b-${id}" size="3" placeholder="b" oninput="sauverChamps(${id})" />
+            <button onclick="socket.emit('init', {id:${id}, a:+document.getElementById('init-a-${id}').value, b:+document.getElementById('init-b-${id}').value})">OK</button>
           </div>
-          <div class="detail" id="detail-${id}">
-            <div class="champ">
-              Destination :
-              <select id="dest-${id}">${optionsNoeuds()}</select>
-              <button onclick="socket.emit('go', {id:${id}, dest:+document.getElementById('dest-${id}').value})">GO</button>
-            </div>
-            <div class="champ">
-              INIT (arête départ) :
-              <input id="init-a-${id}" size="3" placeholder="a" /> <span>→</span>
-              <input id="init-b-${id}" size="3" placeholder="b" />
-              <button onclick="socket.emit('init', {id:${id}, a:+document.getElementById('init-a-${id}').value, b:+document.getElementById('init-b-${id}').value})">OK</button>
-            </div>
-            <div class="champ">
-              Vitesse max :
-              <input id="vmax-${id}" type="range" min="20" max="80" value="40" oninput="document.getElementById('vmax-val-${id}').textContent=this.value" />
-              <span id="vmax-val-${id}">40</span>
-              <button onclick="socket.emit('vmax', {id:${id}, vitesse:+document.getElementById('vmax-${id}').value})">OK</button>
-            </div>
-            <div class="histo" id="histo-${id}">Chargement de l'historique…</div>
-          </div>`;
+          <div class="champ">
+            Vitesse max :
+            <input id="vmax-${id}" type="range" min="20" max="80" value="40"
+                   oninput="sauverChamps(${id}); document.getElementById('vmax-val-${id}').textContent=this.value" />
+            <span id="vmax-val-${id}">40</span>
+            <button onclick="socket.emit('vmax', {id:${id}, vitesse:+document.getElementById('vmax-${id}').value})">OK</button>
+          </div>
+          <div class="histo" id="histo-${id}">Chargement de l'historique…</div>
+        </div>`;
           conteneur.appendChild(div);
 
-          // chargement du log une seule fois à l'ouverture du détail
-          (function (rid) {
-            const histo = document.getElementById(`histo-${rid}`);
-            fetch(`/log/${rid}`)
-              .then((r) => r.text())
-              .then((html) => {
-                histo.innerHTML = html || "Aucune entrée";
-              });
-          })(id);
+          // 2) on restaure panneau ouvert + valeurs
+          if (detailsOuverts.has(id)) {
+            document.getElementById("detail-" + id).classList.add("ouvert");
+          }
+          restaurerChamps(id);
         }
       }
 
       function basculerDetail(id) {
+        if (detailsOuverts.has(id)) {
+          detailsOuverts.delete(id);
+        } else {
+          detailsOuverts.add(id);
+          chargerHistorique(id); // ← charge le log uniquement à l'ouverture
+        }
         const d = document.getElementById("detail-" + id);
-        d.classList.toggle("ouvert");
+        if (d) d.classList.toggle("ouvert", detailsOuverts.has(id));
+      }
+
+      function chargerHistorique(rid) {
+        const histo = document.getElementById(`histo-${rid}`);
+        if (!histo) return;
+        histo.innerHTML = "Chargement de l'historique…";
+        fetch(`/log/${rid}`)
+          .then((r) => r.text())
+          .then((html) => {
+            histo.innerHTML = html || "Aucune entrée";
+          });
       }
 
       // ---------- réception Socket.IO ----------

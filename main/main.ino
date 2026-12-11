@@ -102,20 +102,24 @@ const int GAUCHE = -1, TOUT_DROIT = 0, DROITE = 1, DEMI_TOUR = 2, AUCUNE_ACTION 
 const long COUT_NOEUD = 100;
 
 // ===================== Wi-Fi =====================
-#define ID_VOITURE 4
-#define HAS_BUZZER true
-#define HAS_LEDS true
+#define ID_VOITURE 3
+#define HAS_BUZZER false
+#define HAS_LEDS false
 
-const char *SSID_RESEAU = "MSI-YASSIN";  // ← nom EXACT du hotspot (à vérifier)
-const char *PASS_RESEAU = "ACAR-MDP";         // ← mot de passe du hotspot
-const char *IP_SERVEUR = "192.168.137.1";     // IP du PC sur le hotspot
+const char *SSID_RESEAU = "MSI-YASSIN";
+const char *PASS_RESEAU = "ACAR-MDP";
+const char *IP_SERVEUR = "192.168.137.1";
 const int PORT_SERVEUR = 8000;
 
 WiFiClient pc;
 String tamponReception = "";
-unsigned long dernierEssaiWifi = 0;     // anti-rafale : reconnexion WiFi
-unsigned long dernierEssaiCo = 0;       // anti-rafale : reconnexion TCP
+unsigned long dernierEssaiWifi = 0;
+unsigned long dernierEssaiCo = 0;
 const unsigned long INTERVALLE_RECONNEXION = 3000;
+
+// ---- Heartbeat (prévient le PC que le robot est encore vivant) ----
+unsigned long dernierHeartbeat = 0;
+const unsigned long PERIODE_HEARTBEAT = 5000;   // un PING toutes les 5 s
 
 // ===================== État =====================
 int noeudOrigine = DEPART_ORIGINE;
@@ -771,7 +775,7 @@ void traiterInit(String arguments) {
     envoyer("ERR INIT PENDANT LA NAVIGATION");
   } else if (espace < 0 || indiceEtat(a, b) == AUCUN) {
     envoyer("ERR INIT " + arguments);
-  } else {
+    } else {
     placerSurArete(a, b);
     envoyer("ACK INIT " + String(a) + " " + String(b));
     envoyerPosition();
@@ -806,7 +810,8 @@ void traiterLigne(String ligne) {
     traiterInit(ligne.substring(4));
   } else if (ligne.startsWith("VMAX")) {
     traiterVitesseMax(ligne.substring(4));
-  } else if (ligne == "STOP") {
+    } else if (ligne == "STOP") {
+    navigationEnCours = false;   
     enPause = true;
     arreterMoteurs();
     envoyer("ACK STOP");
@@ -923,6 +928,14 @@ void setup() {
 
 void loop() {
   gererWifi();       // WiFi + connexion PC + lecture ordres (non bloquant)
+
+  // Battement de cœur : signale au PC qu'on est toujours en vie.
+  // Sans lui, un robot brutalement coupé resterait « connecté » côté PC.
+  if (pc.connected() && millis() - dernierHeartbeat >= PERIODE_HEARTBEAT) {
+    dernierHeartbeat = millis();
+    envoyer("PING");
+  }
+
   gererObstacle();
   bipObstacleAleatoire();
   if (arriveeSignalee) warning();
